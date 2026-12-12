@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+data/selfplay.pkl
+data/net.pt
+.pytest_cache/
+related_repo/
+*.zip

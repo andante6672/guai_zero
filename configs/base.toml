@@ -1,0 +1,28 @@
+# 规则与超参集中在这里，代码里不写死数值。
+# 读法：tomllib.load(open("configs/base.toml","rb"))，Python 3.11+ 自带。
+
+[game]
+n_decks = 2
+n_players = 4
+min_straight = 5
+min_consec_pairs = 3
+min_plane = 2
+bomb_min = 4
+rocket_needs_all_jokers = true
+
+[search]
+n_sims = 200
+c_puct = 1.5
+dirichlet_alpha = 0.3
+dirichlet_frac = 0.25
+
+[selfplay]
+games = 20
+temperature = 1.0
+temp_plies = 8
+
+[train]
+steps = 500
+batch_size = 32
+lr = 0.001
+hidden = 256
