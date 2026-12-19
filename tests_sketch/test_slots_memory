@@ -1,0 +1,31 @@
+import sys
+import tracemalloc
+from dataclasses import dataclass
+
+@dataclass
+class Hand:
+    card_count_arr: bytes
+
+@dataclass(slots=True)
+class HandSlots:
+    card_count_arr: bytes
+
+
+def measure(cls, n=1_000_000):
+    tracemalloc.start()
+
+    hands = [
+        cls(bytes([i % 256]) * 15)
+        for i in range(n)
+    ]
+
+    current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    print(f"{cls.__name__}:")
+    print(f"  Total: {current / 1024 / 1024:.2f} MB")
+    print(f"  Per instance: {current / n:.1f} bytes")
+
+
+measure(Hand)
+measure(HandSlots)
