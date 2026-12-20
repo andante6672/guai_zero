@@ -5,11 +5,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 
-from dglz.cards import counts_from_names
-from dglz.combos import parse
-from dglz.env import DGLZEnv
-from dglz.moves import all_moves, legal_moves, moves_beating, validate
-from dglz.rules import DEFAULT_RULES
+from dglz_sketch.cards import counts_from_names
+from dglz_sketch.combos import parse
+from dglz_sketch.env import DGLZEnv
+from dglz_sketch.moves import all_moves, legal_moves, moves_beating, validate
+from dglz_sketch.rules import DEFAULT_RULES
 
 
 def c(names):

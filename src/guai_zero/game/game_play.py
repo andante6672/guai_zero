@@ -28,9 +28,43 @@ def deal_cards(n_decks: int, n_piles: int, seed: int = 0, *,
         start += size
     return piles
 
+class GamePlay:
+    def __init__(self, rules):
+        self.rules = rules
+        self.cur_state = None
+
+    def reset(self):
+        self.cur_state = self.deal()
+        return self.cur_state
+
+    def step(self, action):
+        self.cur_state = apply_action(
+            self.cur_state,
+            action,
+            self.rules,
+        )
+        return self.cur_state
+
+    def get_legal_actions(self):
+        return get_legal_actions(
+            self.cur_state,
+            self.rules,
+        )
+
+    def run_episode(self, action_selector):
+        self.reset()
+
+        while not self.cur_state.is_terminal:
+            actions = self.get_legal_actions()
+            action = action_selector(self.cur_state, actions)
+            self.step(action)
+
+        return self.cur_state.result
+
 class SuitlessDGLZGamePlay:
     def __init__(self):
         self.rules = rules.SuitlessDGLZRule()
+        self.terminal = False
 
     def deal(self, seed: int = 0) -> list[list[card_basics.Card]]:
         return deal_cards(
@@ -39,4 +73,12 @@ class SuitlessDGLZGamePlay:
             seed=seed
         )
 
+    def reset(self):
+        self.terminal = False
 
+    def run_episode(self, ):
+        self.reset()
+        while not self.terminal:
+            legal_actions = self.get_legal_actions()
+            action_star = some_action_selector(legal_actions)
+            self.apply(action_star)

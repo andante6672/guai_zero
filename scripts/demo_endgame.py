@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from dglz.evaluate import solve_endgame  # noqa: E402
+from dglz_sketch.evaluate import solve_endgame  # noqa: E402
 
 
 def main() -> None:

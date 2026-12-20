@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import unittest
 
-from game.card_basics import (
+from guai_zero.game.card_basics import (
     DECK52,
     DECK54,
     SUITLESS_DECK52,
@@ -24,7 +24,7 @@ from game.card_basics import (
     Suit,
     card_canonical_order_key,
 )
-from game.rules import SuitlessDGLZRule
+from guai_zero.game.rules import SuitlessDGLZRule
 
 
 class TestCard(unittest.TestCase):
@@ -180,7 +180,7 @@ class TestComboCanBeat(unittest.TestCase):
         # 这里只构造最小合法卡片数量，用于测试比较逻辑。
         # 具体牌型合法性应由后续 combo 构造/校验模块负责。
         return Combo(
-            Hand((Card(key_rank),)),
+            ((Card(key_rank),)),
             combo_type,
             key_rank,
         )
