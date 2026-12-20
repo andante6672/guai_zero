@@ -5,11 +5,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 
-from dglz.cards import pretty
-from dglz.evaluate import load_endgame
-from dglz.mcts import MCTS
-from dglz.policy import UniformEvaluator
-from dglz.rules import DEFAULT_RULES
+from dglz_sketch.cards import pretty
+from dglz_sketch.evaluate import load_endgame
+from dglz_sketch.mcts import MCTS
+from dglz_sketch.policy import UniformEvaluator
+from dglz_sketch.rules import DEFAULT_RULES
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 

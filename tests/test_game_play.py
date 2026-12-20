@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from collections import Counter
 
-from game import card_basics
-from game.game_play import deal_cards
+from guai_zero.game import card_basics
+from guai_zero.game.game_play_scratch import deal_cards
 
 
 class TestDealCards(unittest.TestCase):

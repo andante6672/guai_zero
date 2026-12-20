@@ -5,10 +5,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 
-from dglz.cards import counts_from_names
-from dglz.encode import ACTION_DIM, STATE_DIM, moves_matrix, state_features
-from dglz.env import DGLZEnv
-from dglz.rules import DEFAULT_RULES
+from dglz_sketch.cards import counts_from_names
+from dglz_sketch.encode import ACTION_DIM, STATE_DIM, moves_matrix, state_features
+from dglz_sketch.env import DGLZEnv
+from dglz_sketch.rules import DEFAULT_RULES
 
 
 def test_random_games_finish():

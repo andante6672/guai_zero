@@ -14,7 +14,7 @@ from abc import abstractmethod, ABC
 
 class BaseRuleSet(ABC):
     @abstractmethod
-    def get_rank_order_map(self) -> Mapping[Rank, int]:
+    def get_rank_order(self) -> Mapping[Rank, int]:
         """返回 rank 的大小顺序（越大越强）"""
         raise NotImplementedError
 
@@ -27,6 +27,10 @@ class BaseRuleSet(ABC):
     def get_non_trump_type_hierarchy(self) -> Mapping[ComboType, int] | None:
         """返回非 trump 牌型的大小顺序（越大越强）"""
         raise NotImplementedError
+
+    @abstractmethod
+    def get_deal_params(self) -> dict:
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +52,10 @@ class SuitlessDGLZRule(BaseRuleSet):
         ComboType.QUAD_ONE: 2,
         ComboType.QUINT: 3,
     })
-    rank_order_map: Mapping[Rank, int] = card_basics.RANK_CANONICAL_ORDER
+    rank_order: Mapping[Rank, int] = card_basics.RANK_ORDER_DEFAULT
 
-    def get_rank_order_map(self) -> Mapping[Rank, int]:
-        return self.rank_order_map
+    def get_rank_order(self) -> Mapping[Rank, int]:
+        return self.rank_order
 
     def get_trump_type_hierarchy(self) -> Mapping[ComboType, int] | None:
         return None
@@ -59,3 +63,5 @@ class SuitlessDGLZRule(BaseRuleSet):
     def get_non_trump_type_hierarchy(self) -> Mapping[ComboType, int]:
         return self.combo5_hierarchy
 
+    def get_deal_params(self) -> dict:
+        return {'n_decks': self.n_decks, 'n_piles': self.n_players}

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import unittest
 
-from game.card_basics import (
+from guai_zero.game.card_basics import (
     DECK52,
     DECK54,
     SUITLESS_DECK52,
@@ -22,9 +22,9 @@ from game.card_basics import (
     Hand,
     Rank,
     Suit,
-    card_canonical_order_key,
+    card_canonical_order_index,
 )
-from game.rules import SuitlessDGLZRule
+from guai_zero.game.rule import SuitlessDGLZRule
 
 
 class TestCard(unittest.TestCase):
@@ -47,14 +47,14 @@ class TestCard(unittest.TestCase):
         suitless = Card(Rank.FIVE)
 
         self.assertLess(
-            card_canonical_order_key(suitless),
-            card_canonical_order_key(suited),
+            card_canonical_order_index(suitless),
+            card_canonical_order_index(suited),
         )
 
         # 不同点数首先比较点数。
         self.assertLess(
-            card_canonical_order_key(Card(Rank.FIVE, Suit.HEART)),
-            card_canonical_order_key(Card(Rank.SIX, Suit.SPADE)),
+            card_canonical_order_index(Card(Rank.FIVE, Suit.HEART)),
+            card_canonical_order_index(Card(Rank.SIX, Suit.SPADE)),
         )
 
 
@@ -152,7 +152,7 @@ class TestSuitlessDGLZRule(unittest.TestCase):
             self.assertEqual(self.rule.team_of[player], 2)
 
     def test_rank_order_map_uses_canonical_order(self):
-        rank_map = self.rule.get_rank_order_map()
+        rank_map = self.rule.get_rank_order()
 
         self.assertEqual(rank_map[Rank.THREE], 0)
         self.assertEqual(rank_map[Rank.ACE], 11)
@@ -180,7 +180,7 @@ class TestComboCanBeat(unittest.TestCase):
         # 这里只构造最小合法卡片数量，用于测试比较逻辑。
         # 具体牌型合法性应由后续 combo 构造/校验模块负责。
         return Combo(
-            Hand((Card(key_rank),)),
+            ((Card(key_rank),)),
             combo_type,
             key_rank,
         )
