@@ -1,66 +1,117 @@
-from . import card_basics
-from .card_basics import Rank, Suit, Card, Hand
-from . import rule
-from typing import TypeAlias, Mapping, Sequence
+"""Exact suit-rank counts and derived sparse rank units."""
 from dataclasses import dataclass
+from typing import Mapping, Sequence, TypeAlias
 
-HandVector: TypeAlias = bytes # like np.array(dtype=np.uint8)
+from .card_basics import (
+    Card, Hand, N_RANKS, N_RANKS_NO_JOKERS, RANK_ORDER_DEFAULT,
+    RANK_ORDER_INV_DEFAULT, Rank, Suit,
+)
 
-"""
-Dense Suit-Rank Counts布局每个rank对应一个8bit单元，布局
-CCHHDDSS
-
-Sparse Rank Counts布局。每个rank对应一个8-bit单元。
-bit布局高位 -> 低位
-  7  6  5  4 | 3  2  1 | 0
- ┌──────────┬─────────┬───┐
- │   rank   │  count  │str│
- │  4 bits  │  3 bits │1b │
- └──────────┴─────────┴───┘
-  rank[7:4]：rank level (0-14)
-  count[3:1]：count (0-6，>=7) 110代表6张，111代表>=7
-  straight[0]：是否存在以该 rank 为中间 rank 的五顺
-"""
-SUIT_INCREMENT = tuple(1 << (2 * suit.value) for suit in Suit) # spade+1,..., club+64
+HandVector: TypeAlias = bytes
+# Sparse patches store alternating (rank index, packed count) bytes.
+CardPatch: TypeAlias = bytes
+EMPTY_HAND = bytes(N_RANKS)
 SUIT_COUNT_MASK = 0b11
+SUIT_INCREMENT = tuple(1 << (2 * suit.value) for suit in Suit)
+SUIT_COUNTS = tuple(tuple((value >> (2 * suit.value)) & SUIT_COUNT_MASK for suit in Suit)
+                    for value in range(256))
+RANK_TOTAL = tuple(map(sum, SUIT_COUNTS))
+JOKERS = (Rank.SMALL_JOKER, Rank.BIG_JOKER)
 
-def compress_hand(hand: Hand, rank_order: Mapping[Rank, int]) -> bytearray:
-    counts = bytearray(card_basics.N_RANKS)
+
+def compress_hand(hand: Hand, rank_order: Mapping[Rank, int] = RANK_ORDER_DEFAULT) -> HandVector:
+    """One byte per rank, with ordinary ranks laid out as CCDDHHSS."""
+    counts = bytearray(N_RANKS)
     for card in hand:
-        rank_level = rank_order[card.rank]
-        if card.rank == Rank.BIG_JOKER or card.rank == Rank.SMALL_JOKER:
-            counts[rank_level] += 1
+        rank_index = rank_order[card.rank]
+        if card.rank in JOKERS:
+            if card.suit is not None or counts[rank_index] == 3:
+                raise ValueError(f"Invalid joker inventory: {card!r}")
+            counts[rank_index] += 1
         else:
-            assert card.suit is not None
-            counts[rank_level] += SUIT_INCREMENT[card.suit.value]
-    return counts
+            if not isinstance(card.suit, Suit):
+                raise ValueError("Ordinary cards require a suit")
+            suit_index = card.suit.value
+            if SUIT_COUNTS[counts[rank_index]][suit_index] == 3:
+                raise ValueError(f"More than three copies of {card!r}")
+            counts[rank_index] += SUIT_INCREMENT[suit_index]
+    return bytes(counts)
 
-def decompress_hand(counts: Sequence[int],rank_order_inv: Mapping[int, Rank]) -> list[Card]:
+
+def decompress_hand(
+    counts: Sequence[int], rank_order_inv: Mapping[int, Rank] = RANK_ORDER_INV_DEFAULT,
+) -> list[Card]:
+    if len(counts) != N_RANKS:
+        raise ValueError("A dense hand must have 15 ranks")
     hand = []
-    for rank_level, count in enumerate(counts):
-        rank = rank_order_inv[rank_level]
-        if rank == Rank.BIG_JOKER or rank == Rank.SMALL_JOKER:
-            hand.extend(count*[Card(rank, None)])
+    for rank_index, count in enumerate(counts):
+        rank = rank_order_inv[rank_index]
+        if not 0 <= count <= (3 if rank in JOKERS else 255):
+            raise ValueError("Invalid dense count")
+        if rank in JOKERS:
+            hand.extend([Card(rank)] * count)
         else:
-            for suit in Suit:
-                suit_cnt = (count >> (2 * suit.value)) & SUIT_COUNT_MASK
-                hand.extend(suit_cnt*[Card(rank, suit)])
+            for suit, copies in zip(Suit, SUIT_COUNTS[count]):
+                hand.extend([Card(rank, suit)] * copies)
     return hand
 
 
-def dense_count2sparse(counts: Sequence[int]):
-    for rank_level, count in enumerate(counts):
-        pass
-
-def sparse_count2dense():
-    pass
+def rank_counts(hand: HandVector) -> tuple[int, ...]:
+    return tuple(RANK_TOTAL[count] for count in hand[:N_RANKS_NO_JOKERS]) + tuple(hand[-2:])
 
 
-def compress_suity_counting_vector(suity_count: HandVector):
-    """suity_count"""
-    compressed = bytearray(card_basics.N_RANKS)
-    for rank in range(card_basics.N_RANKS):
-        suity_count[rank*4:(rank+1)*4]
+def hand_size(hand: HandVector) -> int:
+    return sum(rank_counts(hand))
+
+
+def dense_count2sparse(
+    counts: HandVector, straight_windows: Sequence[tuple[int, ...]] | None = None,
+) -> bytes:
+    """Pack nonempty ranks as [rank:4, min(count,7):3, natural straight:1]."""
+    if straight_windows is None:
+        from .rule import STRAIGHT_WINDOWS
+
+        straight_windows = STRAIGHT_WINDOWS
+    totals = rank_counts(counts)
+    centers = {window[2] for window in straight_windows if all(totals[r] for r in window)}
+    return bytes((rank << 4) | (min(count, 7) << 1) | (rank in centers)
+                 for rank, count in enumerate(totals) if count)
+
+
+def dense_to_patch(hand: HandVector) -> CardPatch:
+    return bytes(item for rank, count in enumerate(hand) if count for item in (rank, count))
+
+
+def patch_entries(patch: CardPatch):
+    """Iterate a canonical patch, rejecting invalid or duplicate rank records."""
+    if not isinstance(patch, bytes) or len(patch) % 2:
+        raise ValueError("Invalid card patch")
+    previous = -1
+    for rank, count in zip(patch[::2], patch[1::2]):
+        if not previous < rank < N_RANKS or not count or (rank >= N_RANKS_NO_JOKERS and count > 3):
+            raise ValueError("Invalid card patch record")
+        previous = rank
+        yield rank, count
+
+
+def patch_to_dense(patch: CardPatch) -> HandVector:
+    hand = bytearray(N_RANKS)
+    for rank, count in patch_entries(patch):
+        hand[rank] = count
+    return bytes(hand)
+
+
+def subtract(hand: HandVector, patch: CardPatch) -> HandVector:
+    updated = bytearray(hand)
+    for rank, count in patch_entries(patch):
+        held = hand[rank]
+        if rank < N_RANKS_NO_JOKERS:
+            if any(needed > available for needed, available in zip(SUIT_COUNTS[count], SUIT_COUNTS[held])):
+                raise ValueError("Cards are not in hand")
+        elif count > held:
+            raise ValueError("Jokers are not in hand")
+        updated[rank] -= count
+    return bytes(updated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,4 +119,3 @@ class VectorCombo:
     cards: HandVector
     type: int
     key_rank: int
-

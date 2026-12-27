@@ -1,86 +1,69 @@
-from . import card_basics
-from . import rules
+"""Linear episode runner and player-visible observations."""
+from dataclasses import dataclass
 
-import numpy as np
-"""
-通常指一个线性的episode
-"""
-def deal_cards(n_decks: int, n_piles: int, seed: int = 0, *, 
-               pile_sizes: list[int]|None = None, joker_included: bool = True) -> list[list[card_basics.Card]]:
-    """发牌函数，返回一个二维列表，表示每个玩家的手牌。"""
-    deck = n_decks * list((card_basics.DECK54 if joker_included else card_basics.DECK52))
-    rng = np.random.default_rng(seed)
-    rng.shuffle(deck)
-    if pile_sizes is None:
-        pile_size, remainder = divmod(len(deck), n_piles)
-        if remainder > 0:
-            raise ValueError(f"牌数 {len(deck)} 不能被玩家数 {n_piles} 整除，请指定 pile_sizes")
-        pile_sizes = [pile_size] * n_piles
+from .action import Action
+from .card_basics import ComboType
+from .game_engine import GameEngine, deal_cards
+from .hand_code import HandVector
+from .rule import DEFAULT_RULES, DGLZRule
+from .state import GameState
 
-    if len(pile_sizes) != n_piles:
-        raise ValueError(f"pile_sizes 长度 {len(pile_sizes)} 与 n_piles {n_piles} 不一致")
+__all__ = ["GamePlay", "Observation", "deal_cards"]
 
-    if sum(pile_sizes) != len(deck):
-        raise ValueError(f"pile_sizes 总和 {sum(pile_sizes)} 不等于牌堆长度 {len(deck)}")    
 
-    piles = []
-    start = 0
-    for size in pile_sizes:
-        piles.append(deck[start:start + size])
-        start += size
-    return piles
+@dataclass(frozen=True, slots=True)
+class Observation:
+    player: int
+    hand: HandVector
+    sizes: tuple[int, ...]
+    curr_player: int
+    last_non_pass_player: int
+    last_combo_type: ComboType | None
+    last_key_rank_level: int
+    n_passes: int
+    finish_order: tuple[int, ...]
+    history: tuple[tuple[int, Action], ...] = ()
+
 
 class GamePlay:
-    def __init__(self, rules):
+    def __init__(self, rules: DGLZRule = DEFAULT_RULES):
         self.rules = rules
-        self.cur_state = None
+        self.engine = GameEngine(rules)
+        self.cur_state: GameState | None = None
+        self.history: list[tuple[int, Action]] = []
 
-    def reset(self):
-        self.cur_state = self.deal()
+    def reset(self, seed: int = 0, leader: int = 0) -> GameState:
+        self.cur_state = self.engine.create_initial_state(seed, leader)
+        self.history.clear()
         return self.cur_state
 
-    def step(self, action):
-        self.cur_state = apply_action(
-            self.cur_state,
-            action,
-            self.rules,
-        )
+    def _state(self) -> GameState:
+        if self.cur_state is None:
+            raise ValueError("Call reset before playing")
         return self.cur_state
 
-    def get_legal_actions(self):
-        return get_legal_actions(
-            self.cur_state,
-            self.rules,
-        )
+    def observe(self, player: int | None = None) -> Observation:
+        state = self._state()
+        seat = state.curr_player if player is None else player
+        if not 0 <= seat < len(state.hands):
+            raise ValueError("Expected a seat from 0 to 5")
+        return Observation(seat, state.hands[seat], state.sizes(), state.curr_player,
+                           state.last_non_pass_player, state.last_combo_type, state.last_key_rank_level,
+                           state.n_passes, state.finish_order, tuple(self.history))
 
-    def run_episode(self, action_selector):
-        self.reset()
+    def step(self, action: Action) -> GameState:
+        state = self._state()
+        self.cur_state = self.engine.apply_action(state, action)
+        self.history.append((state.curr_player, action))
+        return self.cur_state
 
-        while not self.cur_state.is_terminal:
-            actions = self.get_legal_actions()
-            action = action_selector(self.cur_state, actions)
-            self.step(action)
+    def get_legal_actions(self) -> list[Action]:
+        return self.engine.get_legal_actions(self._state())
 
-        return self.cur_state.result
-
-class SuitlessDGLZGamePlay:
-    def __init__(self):
-        self.rules = rules.SuitlessDGLZRule()
-        self.terminal = False
-
-    def deal(self, seed: int = 0) -> list[list[card_basics.Card]]:
-        return deal_cards(
-            n_decks=self.rules.n_decks,
-            n_piles=self.rules.n_players,
-            seed=seed
-        )
-
-    def reset(self):
-        self.terminal = False
-
-    def run_episode(self, ):
-        self.reset()
-        while not self.terminal:
-            legal_actions = self.get_legal_actions()
-            action_star = some_action_selector(legal_actions)
-            self.apply(action_star)
+    def run_episode(self, action_selector, seed: int = 0, leader: int = 0) -> tuple[int, int]:
+        state = self.reset(seed, leader)
+        while not state.terminal:
+            action = action_selector(self.observe(), self.get_legal_actions())
+            state = self.step(action)
+        assert state.scores is not None
+        return state.scores

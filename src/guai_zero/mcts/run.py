@@ -1,12 +1,109 @@
-def run(self, root_state):
-    root = Node(root_state)
+"""PUCT with lazy successor construction and a fixed team-0 value perspective."""
+from __future__ import annotations
 
-    for _ in range(self.n_simulations):
-        node = root
+from math import sqrt
+from typing import Protocol, Sequence
 
-        # 1. Selection
-        # 2. Expansion
-        # 3. Evaluation
-        # 4. Backup
+import numpy as np
 
-    return select_action(root)
+from ..game.action import Action
+from ..game.game_engine import GameEngine
+from ..game.state import GameState
+
+
+class Evaluator(Protocol):
+    def __call__(self, state: GameState, actions: Sequence[Action]) -> tuple[np.ndarray, float]:
+        """Return candidate priors and the value from the current team's perspective."""
+        ...
+
+
+def uniform_evaluator(state: GameState, actions: Sequence[Action]) -> tuple[np.ndarray, float]:
+    return np.full(len(actions), 1 / len(actions)), 0.0
+
+
+class RolloutEvaluator:
+    def __init__(self, engine: GameEngine, seed: int = 0):
+        self.engine = engine
+        self.rng = np.random.default_rng(seed)
+
+    def __call__(self, state: GameState, actions: Sequence[Action]) -> tuple[np.ndarray, float]:
+        team = state.team()
+        priors, _ = uniform_evaluator(state, actions)
+        while not state.terminal:
+            state = self.engine.apply_action(state, actions[int(self.rng.integers(len(actions)))])
+            actions = self.engine.get_legal_actions(state)
+        return priors, state.value(team)
+
+
+class _Node:
+    __slots__ = ("state", "actions", "priors", "visits", "totals", "children")
+
+    def __init__(self, state: GameState):
+        self.state = state
+        self.actions: list[Action] = []
+        self.priors = np.empty(0)
+        self.visits = np.empty(0, dtype=np.int32)
+        self.totals = np.empty(0)
+        self.children: dict[int, _Node] = {}
+
+
+class MCTS:
+    def __init__(
+        self, engine: GameEngine | None = None, evaluator: Evaluator = uniform_evaluator,
+        *, n_sims: int = 100, c_puct: float = 1.5, seed: int = 0,
+    ):
+        if n_sims < 1 or c_puct < 0:
+            raise ValueError("Expected positive simulations and nonnegative exploration")
+        self.engine = engine or GameEngine()
+        self.evaluator = evaluator
+        self.n_sims = n_sims
+        self.c_puct = c_puct
+        self.rng = np.random.default_rng(seed)
+
+    def _expand(self, node: _Node) -> float:
+        node.actions = self.engine.get_legal_actions(node.state)
+        if not node.actions:
+            raise ValueError("A nonterminal position must have a legal action")
+        priors, value = self.evaluator(node.state, node.actions)
+        priors = np.asarray(priors, dtype=np.float64)
+        if (priors.shape != (len(node.actions),) or not np.isfinite(priors).all()
+                or (priors < 0).any() or not -1 <= value <= 1):
+            raise ValueError("Evaluator returned invalid priors or value")
+        priors = np.maximum(priors, 1e-12)
+        node.priors = priors / priors.sum()
+        node.visits = np.zeros(len(priors), dtype=np.int32)
+        node.totals = np.zeros(len(priors), dtype=np.float64)
+        return float(value) if node.state.team() == 0 else -float(value)
+
+    def run(self, state: GameState, *, add_noise: bool = False) -> tuple[list[Action], np.ndarray]:
+        if state.terminal:
+            return [], np.empty(0, dtype=np.float32)
+        root = _Node(state)
+        self._expand(root)
+        if add_noise and len(root.actions) > 1:
+            root.priors = 0.75 * root.priors + 0.25 * self.rng.dirichlet(
+                np.full(len(root.actions), 0.3))
+        for _ in range(self.n_sims):
+            node = root
+            path = []
+            while node.actions:
+                sign = 1 if node.state.team() == 0 else -1
+                visits = node.visits
+                q = sign * node.totals / np.maximum(visits, 1)
+                u = self.c_puct * node.priors * sqrt(max(int(visits.sum()), 1)) / (1 + visits)
+                edge = int(np.argmax(q + u))
+                path.append((node, edge))
+                child = node.children.get(edge)
+                if child is None:
+                    child = _Node(self.engine.apply_action(node.state, node.actions[edge]))
+                    node.children[edge] = child
+                node = child
+            value = node.state.value(0) if node.state.terminal else self._expand(node)
+            for parent, edge in path:
+                parent.visits[edge] += 1
+                parent.totals[edge] += value
+        return root.actions, (root.visits / self.n_sims).astype(np.float32)
+
+    def best_move(self, state: GameState) -> Action | None:
+        actions, policy = self.run(state)
+        return actions[int(np.argmax(policy))] if actions else None

@@ -1,25 +1,40 @@
-"""
-Three tier records
-A. Compact Rank Units
+"""Compact executable actions and the first two layers of the action scaffold."""
+from dataclasses import dataclass
 
-高频、简单、只依赖 rank 数量的牌型(Sparse Rank Counts)：
-- n-of-a-kind（1～5）
-- 普通五顺
-  
-  每个 rank 一个 byte，最多 15 bytes。
+from .card_basics import Card, ComboType, Hand
+from .hand_code import CardPatch, compress_hand, decompress_hand, dense_to_patch, patch_to_dense
 
-B. Explicit Action Records
 
-低频、需要额外属性的牌型：
-- 同花顺
-- 其他特殊牌型
-  
-  只枚举当前玩家初始手牌实际能组成的具体动作。
+@dataclass(frozen=True, slots=True)
+class Action:
+    combo_type: ComboType | None
+    key_rank_level: int
+    cards: CardPatch = b""
 
-C. Dynamic Composite Actions
+    @property
+    def is_pass(self) -> bool:
+        return self.combo_type is None
 
-根据当前手牌和桌面牌型动态生成：
-- 三带二
-- 四带一
-- 其他复合牌型
-"""
+    def physical_cards(self) -> list[Card]:
+        return decompress_hand(patch_to_dense(self.cards))
+
+    @classmethod
+    def from_cards(cls, cards: Hand) -> "Action":
+        from .rule import DEFAULT_RULES
+
+        patch = dense_to_patch(compress_hand(cards))
+        if not patch:
+            return PASS
+        summary = DEFAULT_RULES.classify(patch)
+        if summary is None:
+            raise ValueError("Cards do not form a legal combination")
+        return cls(*summary, patch)
+
+
+PASS = Action(None, -1)
+
+
+@dataclass(frozen=True, slots=True)
+class BaseActionCatalog:
+    rank_units: bytes
+    straight_flush_records: bytes
