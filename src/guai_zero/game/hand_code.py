@@ -4,8 +4,23 @@ from . import rule
 from typing import TypeAlias, Mapping, Sequence
 from dataclasses import dataclass
 
-HandVector: TypeAlias = bytes
+HandVector: TypeAlias = bytes # like np.array(dtype=np.uint8)
 
+"""
+Dense Suit-Rank Counts布局每个rank对应一个8bit单元，布局
+CCHHDDSS
+
+Sparse Rank Counts布局。每个rank对应一个8-bit单元。
+bit布局高位 -> 低位
+  7  6  5  4 | 3  2  1 | 0
+ ┌──────────┬─────────┬───┐
+ │   rank   │  count  │str│
+ │  4 bits  │  3 bits │1b │
+ └──────────┴─────────┴───┘
+  rank[7:4]：rank level (0-14)
+  count[3:1]：count (0-6，>=7) 110代表6张，111代表>=7
+  straight[0]：是否存在以该 rank 为中间 rank 的五顺
+"""
 SUIT_INCREMENT = tuple(1 << (2 * suit.value) for suit in Suit) # spade+1,..., club+64
 SUIT_COUNT_MASK = 0b11
 
@@ -32,8 +47,10 @@ def decompress_hand(counts: Sequence[int],rank_order_inv: Mapping[int, Rank]) ->
                 hand.extend(suit_cnt*[Card(rank, suit)])
     return hand
 
-def dense_count2sparse():
-    pass
+
+def dense_count2sparse(counts: Sequence[int]):
+    for rank_level, count in enumerate(counts):
+        pass
 
 def sparse_count2dense():
     pass

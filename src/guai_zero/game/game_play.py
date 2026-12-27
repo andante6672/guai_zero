@@ -2,7 +2,9 @@ from . import card_basics
 from . import rules
 
 import numpy as np
-
+"""
+通常指一个线性的episode
+"""
 def deal_cards(n_decks: int, n_piles: int, seed: int = 0, *, 
                pile_sizes: list[int]|None = None, joker_included: bool = True) -> list[list[card_basics.Card]]:
     """发牌函数，返回一个二维列表，表示每个玩家的手牌。"""

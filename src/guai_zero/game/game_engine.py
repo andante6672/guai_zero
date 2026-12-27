@@ -4,7 +4,7 @@ from .game_data_struct import GameState, Action
 from .hand_code import hand2compressed_count
 
 import numpy as np
-
+"""被GamePlay或MCTS调用"""
 class GameEngine:
 
     def __init__(self, rules):
