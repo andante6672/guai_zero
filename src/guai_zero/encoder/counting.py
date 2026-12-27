@@ -1,5 +1,9 @@
 from guai_zero.game import card_basics
+<<<<<<< HEAD
 from guai_zero.game import rule
+=======
+from guai_zero.game import rules
+>>>>>>> origin/main
 from typing import Sequence
 
 import numpy as np
@@ -7,9 +11,15 @@ import numpy as np
 class CountingEncoder:
     """将手牌转换为计数向量的编码器。"""
 
+<<<<<<< HEAD
     def __init__(self, rules: rule.BaseRuleSet):
         self.rules = rules
         self.rank_to_index = rules.get_rank_order()
+=======
+    def __init__(self, rules: rules.BaseRuleSet):
+        self.rules = rules
+        self.rank_to_index = rules.get_rank_order_map()
+>>>>>>> origin/main
         self.index_to_rank = {idx: rank for rank, idx in self.rank_to_index.items()}
 
     def encode(self, cards: Sequence[card_basics.Card]) -> np.ndarray:
@@ -36,7 +46,11 @@ class CountingEncoder:
 
 if __name__ == "__main__":
     # 测试 CountingEncoder
+<<<<<<< HEAD
     rules_instance = rule.SuitlessDGLZRule()
+=======
+    rules_instance = rules.SuitlessDGLZRule()
+>>>>>>> origin/main
     encoder = CountingEncoder(rules_instance)
 
     # 创建一些测试卡牌

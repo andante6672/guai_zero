@@ -24,7 +24,11 @@ from guai_zero.game.card_basics import (
     Suit,
     card_canonical_order_index,
 )
+<<<<<<< HEAD
 from guai_zero.game.rule import SuitlessDGLZRule
+=======
+from guai_zero.game.rules import SuitlessDGLZRule
+>>>>>>> origin/main
 
 
 class TestCard(unittest.TestCase):
