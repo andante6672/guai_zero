@@ -8,7 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from .game.game_play import GamePlay
-from .mcts import MCTS, uniform_evaluator
+from .mcts import MCTS
+from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 from .training_data import Sample, save_samples
 
 
@@ -41,22 +42,27 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--teacher", type=Path, help="Optional perfect-information network checkpoint")
     parser.add_argument("--hidden", action="store_true", help="Store only player-visible model inputs")
+    add_hybrid_options(parser)
     args = parser.parse_args(argv)
+    validate_hybrid_options(parser, args, network=args.teacher is not None)
     if args.games < 1:
         parser.error("--games must be positive")
-    evaluator = uniform_evaluator
-    if args.teacher:
+
+    def make_network():
         from .network import NetEvaluator, load_checkpoint
 
         model = load_checkpoint(args.teacher)
         if not model.reveal:
             parser.error("--teacher must be a perfect-information checkpoint")
-        evaluator = NetEvaluator(model)
+        return NetEvaluator(model)
+
     env = GamePlay()
-    search = MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed)
     samples = []
-    for index in range(args.games):
-        samples.extend(play_game(env, search, args.seed + index, reveal=not args.hidden))
+    with search_evaluator(parser, args, env.engine, seed=args.seed,
+                          make_network=make_network if args.teacher else None) as evaluator:
+        search = MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed)
+        for index in range(args.games):
+            samples.extend(play_game(env, search, args.seed + index, reveal=not args.hidden))
     save_samples(args.out, samples)
     print(f"{args.games} games, {len(samples)} samples → {args.out}")
 

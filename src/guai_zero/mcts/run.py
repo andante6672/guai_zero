@@ -21,18 +21,26 @@ def uniform_evaluator(state: GameState, actions: Sequence[Action]) -> tuple[np.n
     return np.full(len(actions), 1 / len(actions)), 0.0
 
 
+def rollout_value(
+    engine: GameEngine, state: GameState, rng: np.random.Generator,
+    actions: Sequence[Action] | None = None,
+) -> float:
+    team = state.team()
+    choices = engine.get_legal_actions(state) if actions is None else actions
+    while not state.terminal:
+        state = engine.apply_action(state, choices[int(rng.integers(len(choices)))])
+        choices = engine.get_legal_actions(state)
+    return state.value(team)
+
+
 class RolloutEvaluator:
     def __init__(self, engine: GameEngine, seed: int = 0):
         self.engine = engine
         self.rng = np.random.default_rng(seed)
 
     def __call__(self, state: GameState, actions: Sequence[Action]) -> tuple[np.ndarray, float]:
-        team = state.team()
         priors, _ = uniform_evaluator(state, actions)
-        while not state.terminal:
-            state = self.engine.apply_action(state, actions[int(self.rng.integers(len(actions)))])
-            actions = self.engine.get_legal_actions(state)
-        return priors, state.value(team)
+        return priors, rollout_value(self.engine, state, self.rng, actions)
 
 
 class _Node:
@@ -60,11 +68,11 @@ class MCTS:
         self.c_puct = c_puct
         self.rng = np.random.default_rng(seed)
 
-    def _expand(self, node: _Node) -> float:
+    def _expand(self, node: _Node, evaluator: Evaluator) -> float:
         node.actions = self.engine.get_legal_actions(node.state)
         if not node.actions:
             raise ValueError("A nonterminal position must have a legal action")
-        priors, value = self.evaluator(node.state, node.actions)
+        priors, value = evaluator(node.state, node.actions)
         priors = np.asarray(priors, dtype=np.float64)
         if (priors.shape != (len(node.actions),) or not np.isfinite(priors).all()
                 or (priors < 0).any() or not -1 <= value <= 1):
@@ -79,7 +87,11 @@ class MCTS:
         if state.terminal:
             return [], np.empty(0, dtype=np.float32)
         root = _Node(state)
-        self._expand(root)
+        # The root contributes priors only. A hybrid evaluator can skip its value rollouts.
+        root_evaluator = self.evaluator
+        if hasattr(type(self.evaluator), "evaluate_root"):
+            root_evaluator = getattr(self.evaluator, "evaluate_root")
+        self._expand(root, root_evaluator)
         if add_noise and len(root.actions) > 1:
             root.priors = 0.75 * root.priors + 0.25 * self.rng.dirichlet(
                 np.full(len(root.actions), 0.3))
@@ -98,7 +110,7 @@ class MCTS:
                     child = _Node(self.engine.apply_action(node.state, node.actions[edge]))
                     node.children[edge] = child
                 node = child
-            value = node.state.value(0) if node.state.terminal else self._expand(node)
+            value = node.state.value(0) if node.state.terminal else self._expand(node, self.evaluator)
             for parent, edge in path:
                 parent.visits[edge] += 1
                 parent.totals[edge] += value

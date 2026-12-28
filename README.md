@@ -15,7 +15,7 @@ Guai Zero 实现六人三副牌的大怪路子，支持完整单局、明牌残�
 
 ```bash
 python -m pip install -e .
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -t . -v
 
 # 精确求解和均匀先验 PUCT。示例均可由座位 0 打出大怪，0 队得 8 分。
 python -m guai_zero.solve --endgame data/endgames/six_player_last_cards.json --exact
@@ -32,7 +32,25 @@ python -m guai_zero.solve --endgame data/endgames/six_player_last_cards.json --c
 
 用 uv 时，可执行 `uv sync` 或 `uv sync --extra torch`，然后用 `uv run python` 运行这些命令。精确搜索适合少牌残局，可用 `--max-nodes` 限制节点数。PUCT 可用 `--rollout` 切换到随机模拟估值，也可传入明牌网络。
 
+单元测试在 `tests/` 下按模块组织，例如可用 `python -m unittest tests.test_game_engine -v` 单独运行环境测试。网络和训练测试需要 PyTorch。
+
 新残局按示例 JSON 的格式提供六个座位的有花色手牌。牌面支持 `S3`、`H10`、`♦A`、`SJ`、`BJ` 等写法，已出完的座位在 `finish_order` 中依次列出。应压牌用 `last` 记录，`passes` 表示此后已连续过牌的人数。
+
+### P 核与 E 核调度
+
+`--hybrid` 可用于残局 PUCT 和自对弈，默认关闭。启用后，主进程在 P 核池内运行树搜索及可选的网络推理，E 核池内的工作进程只执行 rollout。程序使用系统现有的频率和电源设置。
+
+```bash
+python -m guai_zero.solve --endgame data/endgames/six_player_last_cards.json \
+  --sims 32 --hybrid --rollout-workers 16 --rollouts-per-leaf 16
+
+python -m guai_zero.selfplay --games 1 --sims 16 --hybrid --out data/guai_selfplay.pkl
+```
+
+- `--rollout-workers` 是进程数上限，实际进程数受可用 E 核逻辑 CPU 数及每叶模拟数约束。省略时自动使用可用 E 核数。`--rollouts-per-leaf` 独立控制每个待估叶节点的随机模拟数，省略时等于所选进程数。
+- Linux 读取 Intel 混合核心的 `cpu_core` 和 `cpu_atom` 列表。64 位、单处理器组的 Windows 10 及以上按 CPU Set 的 `EfficiencyClass` 分组。程序启动时打印选中的逻辑 CPU 编号。这些是操作系统的编号，P 核开启 SMT 时，一颗物理 P 核可能对应多个编号。[Linux perf 混合核心说明](https://man7.org/linux/man-pages/man1/perf-stat.1.html) · [Windows CPU Set 字段](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_cpu_set_information)
+- 已知本机编号时，可以同时传入 `--p-cpus` 和 `--e-cpus`，例如 `--p-cpus 0-7 --e-cpus 8-23`。这两个列表必须互斥，并处于系统允许该进程使用的范围内。自动检测或启动绑核失败时会提示并回到常规估值，显式指定的无效列表会报错。
+- 同时指定 `--checkpoint` 或自对弈的 `--teacher` 时，网络提供策略先验，叶节点价值默认由网络和 rollout 均值各贡献一半。`--rollout-weight` 调整 rollout 权重，取值为 `(0, 1]`。无网络时直接使用 rollout 均值。比较并行收益时，保持 `--sims` 和 `--rollouts-per-leaf` 一致，再调整进程数。
 
 ### 暗牌策略
 

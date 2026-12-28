@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .game import Action, Card, GameEngine, GameState, Rank, Suit
 from .game.card_basics import SUIT_SYMBOLS
-from .mcts import MCTS, RolloutEvaluator, uniform_evaluator
+from .mcts import MCTS
+from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 
 SUITS = {symbol: suit for suit, symbol in SUIT_SYMBOLS.items()}
 SUITS.update(zip("SHDC", Suit))
@@ -99,22 +100,24 @@ def main(argv: list[str] | None = None) -> None:
     evaluators = parser.add_mutually_exclusive_group()
     evaluators.add_argument("--checkpoint", type=Path)
     evaluators.add_argument("--rollout", action="store_true")
+    add_hybrid_options(parser)
     args = parser.parse_args(argv)
+    validate_hybrid_options(parser, args, network=args.checkpoint is not None)
+    if args.exact and (args.checkpoint or args.rollout or args.hybrid):
+        parser.error("Exact search does not use an evaluator or hybrid scheduling")
     engine = GameEngine()
     state = load_endgame(args.endgame, engine)
     if args.exact:
-        if args.checkpoint or args.rollout:
-            parser.error("Exact search does not use an evaluator")
         result = solve_exact(engine, state, max_nodes=args.max_nodes)
     else:
-        evaluator = uniform_evaluator
-        if args.checkpoint:
+        def make_network():
             from .network import NetEvaluator, load_checkpoint
 
-            evaluator = NetEvaluator(load_checkpoint(args.checkpoint))
-        elif args.rollout:
-            evaluator = RolloutEvaluator(engine)
-        result = solve_mcts(MCTS(engine, evaluator, n_sims=args.sims), state)
+            return NetEvaluator(load_checkpoint(args.checkpoint))
+
+        with search_evaluator(parser, args, engine, serial_rollout=args.rollout,
+                              make_network=make_network if args.checkpoint else None) as evaluator:
+            result = solve_mcts(MCTS(engine, evaluator, n_sims=args.sims), state)
     for seat, action in result.line:
         print(f"{seat}: {' '.join(map(str, action.physical_cards())) if not action.is_pass else 'pass'}")
     print(f"Scores: {result.final_state.scores}, finish order: {result.final_state.finish_order}")
