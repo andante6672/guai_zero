@@ -5,6 +5,7 @@ import numpy as np
 
 from guai_zero.game import Action, GamePlay, Observation, PASS
 from guai_zero.mcts import MCTS
+from guai_zero.mcts.endgame import ExactEndgameSearch
 from guai_zero.selfplay import play_game
 
 from tests.fixtures import cards, last_card_state
@@ -46,3 +47,17 @@ class SelfPlayTests(unittest.TestCase):
         self.assertIs(sample.position, initial)
         self.assertEqual(sample.actions, (action,))
         self.assertEqual(sample.value, 1)
+
+    def test_exact_endgame_teacher_reaches_the_training_sample(self):
+        env = GamePlay()
+        initial = last_card_state(env.engine)
+        env.cur_state = initial
+        fallback = Mock(spec=MCTS)
+        fallback.engine = env.engine
+        search = ExactEndgameSearch(fallback, collect_ties=True)
+        with patch.object(env, "reset", return_value=initial):
+            sample, = play_game(env, search)
+        self.assertEqual(sample.actions, (Action.from_cards(cards("BJ")), PASS))
+        np.testing.assert_array_equal(sample.policy, [1, 0])
+        self.assertEqual(sample.value, 1)
+        fallback.run.assert_not_called()

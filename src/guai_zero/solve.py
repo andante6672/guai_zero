@@ -2,25 +2,18 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from functools import lru_cache
 import json
 from pathlib import Path
 
+from .exact import Solution, solve_exact
 from .game import Action, Card, GameEngine, GameState, Rank, Suit
 from .game.card_basics import SUIT_SYMBOLS
 from .mcts import MCTS
+from .mcts.endgame import ExactEndgameSearch, add_endgame_option
 from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 
 SUITS = {symbol: suit for suit, symbol in SUIT_SYMBOLS.items()}
 SUITS.update(zip("SHDC", Suit))
-
-
-@dataclass(frozen=True, slots=True)
-class Solution:
-    final_state: GameState
-    line: tuple[tuple[int, Action], ...]
-    visited: int | None = None
 
 
 def parse_card(name: str) -> Card:
@@ -44,44 +37,7 @@ def load_endgame(path: Path, engine: GameEngine) -> GameState:
     )
 
 
-def solve_exact(engine: GameEngine, initial: GameState, *, max_nodes: int = 200_000) -> Solution:
-    """Memoized team minimax using exact point differences."""
-    visited = 0
-
-    @lru_cache(maxsize=None)
-    def search(state: GameState) -> tuple[int, Action | None]:
-        nonlocal visited
-        visited += 1
-        if visited > max_nodes:
-            raise ValueError(f"Exact search exceeded {max_nodes} positions")
-        if state.scores is not None:
-            return state.scores[0] - state.scores[1], None
-        sign = 1 if state.team() == 0 else -1
-        best, selected = -9, None
-        for action in engine.get_legal_actions(state):
-            margin, _ = search(engine.apply_action(state, action))
-            if sign * margin > best:
-                best, selected = sign * margin, action
-                if best == 8:
-                    break
-        if selected is None:
-            raise ValueError("Nonterminal position has no legal move")
-        return sign * best, selected
-
-    state = initial
-    line = []
-    try:
-        while not state.terminal:
-            _, action = search(state)
-            assert action is not None
-            line.append((state.curr_player, action))
-            state = engine.apply_action(state, action)
-        return Solution(state, tuple(line), visited)
-    finally:
-        search.cache_clear()
-
-
-def solve_mcts(search: MCTS, state: GameState) -> Solution:
+def solve_mcts(search: MCTS | ExactEndgameSearch, state: GameState) -> Solution:
     line = []
     while not state.terminal:
         action = search.best_move(state)
@@ -100,13 +56,15 @@ def main(argv: list[str] | None = None) -> None:
     evaluators = parser.add_mutually_exclusive_group()
     evaluators.add_argument("--checkpoint", type=Path)
     evaluators.add_argument("--rollout", action="store_true")
+    add_endgame_option(parser)
     add_hybrid_options(parser)
     args = parser.parse_args(argv)
     validate_hybrid_options(parser, args, network=args.checkpoint is not None)
-    if args.exact and (args.checkpoint or args.rollout or args.hybrid):
-        parser.error("Exact search does not use an evaluator or hybrid scheduling")
+    if args.exact and (args.checkpoint or args.rollout or args.hybrid or args.exact_endgame is not None):
+        parser.error("Exact search cannot be combined with MCTS options such as --exact-endgame")
     engine = GameEngine()
     state = load_endgame(args.endgame, engine)
+    search: MCTS | ExactEndgameSearch | None = None
     if args.exact:
         result = solve_exact(engine, state, max_nodes=args.max_nodes)
     else:
@@ -117,12 +75,17 @@ def main(argv: list[str] | None = None) -> None:
 
         with search_evaluator(parser, args, engine, serial_rollout=args.rollout,
                               make_network=make_network if args.checkpoint else None) as evaluator:
-            result = solve_mcts(MCTS(engine, evaluator, n_sims=args.sims), state)
+            search = MCTS(engine, evaluator, n_sims=args.sims)
+            if args.exact_endgame is not None:
+                search = ExactEndgameSearch(search, args.exact_endgame)
+            result = solve_mcts(search, state)
     for seat, action in result.line:
         print(f"{seat}: {' '.join(map(str, action.physical_cards())) if not action.is_pass else 'pass'}")
     print(f"Scores: {result.final_state.scores}, finish order: {result.final_state.finish_order}")
     if result.visited is not None:
         print(f"Exact positions: {result.visited}")
+    if isinstance(search, ExactEndgameSearch):
+        print(search.summary())
 
 
 if __name__ == "__main__":

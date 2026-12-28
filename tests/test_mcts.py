@@ -37,6 +37,26 @@ class MCTSTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Evaluator returned invalid"):
             MCTS(self.engine, evaluator, n_sims=2).run(last_card_state(self.engine))
 
+    def test_solved_leaf_is_reused_without_expanding_or_flipping_team_zero_value(self):
+        state = last_card_state(self.engine)
+        evaluations = []
+        proofs = []
+
+        def evaluator(position, actions):
+            evaluations.append(position)
+            return np.array([0.0, 1.0]), 0.0
+
+        def solve_leaf(position):
+            proofs.append(position)
+            self.assertEqual(position.team(), 1)
+            return 0.5
+
+        actions, visits = MCTS(self.engine, evaluator, n_sims=64).run(state, solve_leaf=solve_leaf)
+        self.assertTrue(actions[1].is_pass)
+        np.testing.assert_array_equal(visits, [0, 1])
+        self.assertEqual(evaluations, [state])
+        self.assertEqual(len(proofs), 1)
+
     def test_value_does_not_flip_on_a_same_team_turn(self):
         hands = [cards(hand) for hand in ("S3 D10", "", "C4 S2", "H9", "H5", "CK")]
         state = self.engine.from_hands(hands, finish_order=(1,))

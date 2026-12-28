@@ -9,12 +9,13 @@ import numpy as np
 
 from .game.game_play import GamePlay
 from .mcts import MCTS
+from .mcts.endgame import ExactEndgameSearch, add_endgame_option
 from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 from .training_data import Sample, save_samples
 
 
 def play_game(
-    env: GamePlay, search: MCTS, seed: int = 0, *, reveal: bool = True,
+    env: GamePlay, search: MCTS | ExactEndgameSearch, seed: int = 0, *, reveal: bool = True,
     exploratory_plies: int = 12,
 ) -> list[Sample]:
     rng = np.random.default_rng(seed)
@@ -42,6 +43,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--teacher", type=Path, help="Optional perfect-information network checkpoint")
     parser.add_argument("--hidden", action="store_true", help="Store only player-visible model inputs")
+    add_endgame_option(parser)
     add_hybrid_options(parser)
     args = parser.parse_args(argv)
     validate_hybrid_options(parser, args, network=args.teacher is not None)
@@ -60,11 +62,15 @@ def main(argv: list[str] | None = None) -> None:
     samples = []
     with search_evaluator(parser, args, env.engine, seed=args.seed,
                           make_network=make_network if args.teacher else None) as evaluator:
-        search = MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed)
+        search: MCTS | ExactEndgameSearch = MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed)
+        if args.exact_endgame is not None:
+            search = ExactEndgameSearch(search, args.exact_endgame, collect_ties=True)
         for index in range(args.games):
             samples.extend(play_game(env, search, args.seed + index, reveal=not args.hidden))
     save_samples(args.out, samples)
     print(f"{args.games} games, {len(samples)} samples → {args.out}")
+    if isinstance(search, ExactEndgameSearch):
+        print(search.summary())
 
 
 if __name__ == "__main__":

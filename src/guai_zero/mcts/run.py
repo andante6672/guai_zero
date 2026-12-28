@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from math import sqrt
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 import numpy as np
 
@@ -83,7 +83,11 @@ class MCTS:
         node.totals = np.zeros(len(priors), dtype=np.float64)
         return float(value) if node.state.team() == 0 else -float(value)
 
-    def run(self, state: GameState, *, add_noise: bool = False) -> tuple[list[Action], np.ndarray]:
+    def run(
+        self, state: GameState, *, add_noise: bool = False,
+        solve_leaf: Callable[[GameState], float | None] | None = None,
+    ) -> tuple[list[Action], np.ndarray]:
+        """Search the root. An optional leaf solver certifies values in team-0 perspective."""
         if state.terminal:
             return [], np.empty(0, dtype=np.float32)
         root = _Node(state)
@@ -95,6 +99,7 @@ class MCTS:
         if add_noise and len(root.actions) > 1:
             root.priors = 0.75 * root.priors + 0.25 * self.rng.dirichlet(
                 np.full(len(root.actions), 0.3))
+        proved: dict[_Node, float] = {}
         for _ in range(self.n_sims):
             node = root
             path = []
@@ -110,7 +115,20 @@ class MCTS:
                     child = _Node(self.engine.apply_action(node.state, node.actions[edge]))
                     node.children[edge] = child
                 node = child
-            value = node.state.value(0) if node.state.terminal else self._expand(node, self.evaluator)
+            if node.state.terminal:
+                value = node.state.value(0)
+            elif solve_leaf is None:
+                value = self._expand(node, self.evaluator)
+            else:
+                value = proved.get(node)
+                if value is None:
+                    value = solve_leaf(node.state)
+                    if value is None:
+                        value = self._expand(node, self.evaluator)
+                    else:
+                        if not -1 <= value <= 1:
+                            raise ValueError("Exact leaf value must be between -1 and 1")
+                        proved[node] = value
             for parent, edge in path:
                 parent.visits[edge] += 1
                 parent.totals[edge] += value

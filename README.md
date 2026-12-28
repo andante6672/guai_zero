@@ -6,6 +6,7 @@ Guai Zero 实现六人三副牌的大怪路子，支持完整单局、明牌残�
 
 - [大怪路子规则](docs/rules.md)记录固定点数顺序、五路百搭、同花比较、轮转和单局计分。
 - [游戏引擎与强化学习设计](docs/design.md)说明两种手牌布局、三层动作生成和搜索训练的接口。
+- [实施与实验记录](docs/training-progress.md)汇总已完成的工作、历轮训练与对局、下一步计划，并随之后的验证持续更新。
 - [六人引擎](src/guai_zero/game)提供 `GameEngine` 的纯状态转移，以及 `GamePlay` 的单局封装和玩家可见观测。
 - [四人原型](src/dglz_sketch)保留独立的实验规则，可用 [原型残局脚本](scripts/demo_endgame.py)运行。
 
@@ -35,6 +36,15 @@ python -m guai_zero.solve --endgame data/endgames/six_player_last_cards.json --c
 单元测试在 `tests/` 下按模块组织，例如可用 `python -m unittest tests.test_game_engine -v` 单独运行环境测试。网络和训练测试需要 PyTorch。
 
 新残局按示例 JSON 的格式提供六个座位的有花色手牌。牌面支持 `S3`、`H10`、`♦A`、`SJ`、`BJ` 等写法，已出完的座位在 `finish_order` 中依次列出。应压牌用 `last` 记录，`passes` 表示此后已连续过牌的人数。
+
+### 限额精确残局接管
+
+`solve` 和 `selfplay` 都支持 `--exact-endgame [NODES]`。启用后，总余牌至多 12 张且有 2 到 12 个合法动作时，先尝试精确求解。默认节点上限为 6,000，可在开关后给出其他上限。预算内无法证明最优动作时，沿用原 MCTS。自对弈在证明最优后用剩余预算检查并列最优动作，在已证明的最优动作间均分策略目标。局末积分继续作为训练的价值标签。
+
+```bash
+python -m guai_zero.solve --endgame data/endgames/six_player_last_cards.json --exact-endgame
+python -m guai_zero.selfplay --games 4 --sims 24 --exact-endgame --out data/guai_exact_selfplay.pkl
+```
 
 ### P 核与 E 核调度
 
