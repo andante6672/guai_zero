@@ -9,7 +9,7 @@ import numpy as np
 
 from .game.game_play import GamePlay
 from .mcts import MCTS
-from .mcts.endgame import ExactEndgameSearch, add_endgame_option
+from .mcts.endgame import ExactEndgameSearch, add_endgame_option, configure_endgame_search
 from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 from .training_data import Sample, save_samples
 
@@ -62,9 +62,9 @@ def main(argv: list[str] | None = None) -> None:
     samples = []
     with search_evaluator(parser, args, env.engine, seed=args.seed,
                           make_network=make_network if args.teacher else None) as evaluator:
-        search: MCTS | ExactEndgameSearch = MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed)
-        if args.exact_endgame is not None:
-            search = ExactEndgameSearch(search, args.exact_endgame, collect_ties=True)
+        search = configure_endgame_search(
+            MCTS(env.engine, evaluator, n_sims=args.sims, seed=args.seed), args, collect_ties=True,
+        )
         for index in range(args.games):
             samples.extend(play_game(env, search, args.seed + index, reveal=not args.hidden))
     save_samples(args.out, samples)

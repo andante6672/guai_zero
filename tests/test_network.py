@@ -1,3 +1,4 @@
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,6 +45,25 @@ class NetworkTests(unittest.TestCase):
         self.assertAlmostEqual(float(probabilities.sum()), 1.0, places=6)
         self.assertTrue(-1 <= value <= 1)
 
+    def test_hidden_policy_ignores_a_swap_of_unseen_hands(self):
+        from guai_zero.network import NetEvaluator, PolicyValueNet
+
+        env = GamePlay()
+        state = env.reset(seed=17, leader=0)
+        observation = env.observe()
+        actions = env.get_legal_actions()
+        evaluator = NetEvaluator(PolicyValueNet(hidden=8, reveal=False))
+        policy, value = evaluator(observation, actions)
+
+        hand_1, hand_2 = state.hands[1:3]
+        self.assertNotEqual(hand_1, hand_2)
+        env.cur_state = replace(state, hands=(state.hands[0], hand_2, hand_1, *state.hands[3:]))
+        self.assertEqual(env.observe(), observation)
+        self.assertEqual(env.get_legal_actions(), actions)
+        swapped_policy, swapped_value = evaluator(env.observe(), env.get_legal_actions())
+        np.testing.assert_array_equal(swapped_policy, policy)
+        self.assertEqual(swapped_value, value)
+
     def test_checkpoint_preserves_network_mode_size_and_predictions(self):
         from guai_zero.network import NetEvaluator, PolicyValueNet, load_checkpoint, save_checkpoint
 
@@ -62,3 +82,51 @@ class NetworkTests(unittest.TestCase):
         policy, value = NetEvaluator(restored)(observation, actions)
         np.testing.assert_array_equal(policy, expected_policy)
         self.assertEqual(value, expected_value)
+
+    def test_split_policy_bias_preserves_initial_predictions_and_round_trips(self):
+        import torch
+        from guai_zero.network import NetEvaluator, PolicyValueNet, load_checkpoint, save_checkpoint
+        from tests.fixtures import last_card_state
+
+        env = GamePlay()
+        env.cur_state = last_card_state(env.engine)
+        obs, moves = env.observe(), env.get_legal_actions()
+        model = PolicyValueNet(hidden=8, reveal=False)
+        before, value = NetEvaluator(model)(obs, moves)
+        model.split_policy_bias()
+        after, new_value = NetEvaluator(model)(obs, moves)
+        np.testing.assert_allclose(before, after, atol=1e-6)
+        self.assertEqual(value, new_value)
+        with torch.no_grad():
+            model.policy_bias.weight[2].add_(1)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "split.pt"
+            save_checkpoint(path, model)
+            restored = load_checkpoint(path)
+        self.assertFalse(restored.reveal)
+        torch.testing.assert_close(model.policy_bias.weight, restored.policy_bias.weight)
+        np.testing.assert_array_equal(NetEvaluator(model)(obs, moves)[0],
+                                      NetEvaluator(restored)(obs, moves)[0])
+
+    def test_table_context_routes_bias_without_filtering_candidate_actions(self):
+        import torch
+        from guai_zero.encoder.features import observation_features
+        from guai_zero.network import PolicyValueNet
+
+        env = GamePlay()
+        env.reset(leader=3)
+        obs = env.observe()
+        states = torch.from_numpy(np.stack([
+            observation_features(replace(obs, last_non_pass_player=last)) for last in (-1, 5, 0)
+        ]))
+        model = PolicyValueNet(hidden=8, reveal=False)
+        model.split_policy_bias()
+        actions = torch.zeros(3, 2, ACTION_DIM)
+        mask = torch.tensor([[True, False], [True, True], [True, True]])
+        initial, values = model(states, actions, mask)
+        with torch.no_grad():
+            model.policy_bias.bias.add_(torch.tensor([1., 2., 3.]))
+        changed, new_values = model(states, actions, mask)
+        torch.testing.assert_close(changed[:, 0] - initial[:, 0], torch.tensor([1., 2., 3.]))
+        torch.testing.assert_close(new_values, values)
+        self.assertEqual((changed.softmax(1) > 0).tolist(), mask.tolist())

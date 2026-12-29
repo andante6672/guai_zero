@@ -1,9 +1,11 @@
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import unittest
 
 from guai_zero.exact import ExactSearchBudgetExceeded, solve_root_alpha_beta
 from guai_zero.game import Action, Card, GameEngine, Rank, Suit
-from guai_zero.solve import load_endgame, parse_card, solve_exact
+from guai_zero.solve import load_endgame, main, parse_card, solve_exact
 
 from tests.fixtures import cards, last_card_state
 
@@ -30,6 +32,11 @@ class SolverTests(unittest.TestCase):
         engine = GameEngine()
         with self.assertRaisesRegex(ValueError, "exceeded 1 positions"):
             solve_exact(engine, last_card_state(engine), max_nodes=1)
+
+    def test_exact_cli_rejects_the_mcts_takeover_range(self):
+        with redirect_stderr(StringIO()) as output, self.assertRaises(SystemExit):
+            main(["--endgame", "unused.json", "--exact", "--exact-endgame-cards", "14"])
+        self.assertIn("cannot be combined with MCTS options", output.getvalue())
 
     def test_alpha_beta_preserves_the_draw_in_the_thirteen_card_regression(self):
         engine = GameEngine()

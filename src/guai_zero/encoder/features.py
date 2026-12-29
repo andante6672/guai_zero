@@ -16,6 +16,9 @@ COMBOS = (None, *SIMPLE_TYPES.values(), *FIVE_TYPES)
 COMBO_INDEX = {combo: index for index, combo in enumerate(COMBOS)}
 ACTION_DIM = N_FACES + len(COMBOS) + 1
 STATE_DIM = N_SEATS * N_FACES + N_SEATS * 5 + len(COMBOS) + 2
+# Seats are one-hot. The last seat is all zeros on a fresh lead.
+CURRENT_SEATS = slice(N_SEATS * (N_FACES + 3), N_SEATS * (N_FACES + 4))
+LAST_SEATS = slice(N_SEATS * (N_FACES + 4), N_SEATS * (N_FACES + 5))
 _SUIT_COUNTS = np.asarray(SUIT_COUNTS, dtype=np.float32) / 3
 
 

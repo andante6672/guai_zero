@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .exact import Solution, solve_exact
 from .game import Action, Card, GameEngine, GameState, Rank, Suit
 from .game.card_basics import SUIT_SYMBOLS
 from .mcts import MCTS
-from .mcts.endgame import ExactEndgameSearch, add_endgame_option
+from .mcts.endgame import ExactEndgameSearch, add_endgame_option, configure_endgame_search
 from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
+
+if TYPE_CHECKING:
+    from .tablebase import Tablebase
 
 SUITS = {symbol: suit for suit, symbol in SUIT_SYMBOLS.items()}
 SUITS.update(zip("SHDC", Suit))
@@ -37,10 +42,13 @@ def load_endgame(path: Path, engine: GameEngine) -> GameState:
     )
 
 
-def solve_mcts(search: MCTS | ExactEndgameSearch, state: GameState) -> Solution:
+def solve_mcts(
+    search: MCTS | ExactEndgameSearch, state: GameState, *, table: Tablebase | None = None,
+) -> Solution:
     line = []
     while not state.terminal:
-        action = search.best_move(state)
+        proof = table.lookup(state) if table is not None else None
+        action = proof.action if proof is not None else search.best_move(state)
         assert action is not None
         line.append((state.curr_player, action))
         state = search.engine.apply_action(state, action)
@@ -48,9 +56,12 @@ def solve_mcts(search: MCTS | ExactEndgameSearch, state: GameState) -> Solution:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from .tablebase import open_tablebase
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endgame", type=Path, required=True)
     parser.add_argument("--exact", action="store_true")
+    parser.add_argument("--tablebase", type=Path, help="Consult a read-only tablebase before search")
     parser.add_argument("--max-nodes", type=int, default=200_000)
     parser.add_argument("--sims", type=int, default=64)
     evaluators = parser.add_mutually_exclusive_group()
@@ -60,8 +71,10 @@ def main(argv: list[str] | None = None) -> None:
     add_hybrid_options(parser)
     args = parser.parse_args(argv)
     validate_hybrid_options(parser, args, network=args.checkpoint is not None)
-    if args.exact and (args.checkpoint or args.rollout or args.hybrid or args.exact_endgame is not None):
-        parser.error("Exact search cannot be combined with MCTS options such as --exact-endgame")
+    if args.exact and (args.checkpoint or args.rollout or args.hybrid or args.tablebase
+                       or args.exact_endgame is not None or args.exact_endgame_cards is not None):
+        parser.error("Exact search cannot be combined with MCTS options such as "
+                     "--tablebase, --exact-endgame or --exact-endgame-cards")
     engine = GameEngine()
     state = load_endgame(args.endgame, engine)
     search: MCTS | ExactEndgameSearch | None = None
@@ -73,12 +86,16 @@ def main(argv: list[str] | None = None) -> None:
 
             return NetEvaluator(load_checkpoint(args.checkpoint))
 
-        with search_evaluator(parser, args, engine, serial_rollout=args.rollout,
-                              make_network=make_network if args.checkpoint else None) as evaluator:
-            search = MCTS(engine, evaluator, n_sims=args.sims)
-            if args.exact_endgame is not None:
-                search = ExactEndgameSearch(search, args.exact_endgame)
-            result = solve_mcts(search, state)
+        with (
+            search_evaluator(parser, args, engine, serial_rollout=args.rollout,
+                             make_network=make_network if args.checkpoint else None) as evaluator,
+            open_tablebase(args.tablebase) if args.tablebase else nullcontext() as table,
+        ):
+            search = configure_endgame_search(MCTS(engine, evaluator, n_sims=args.sims), args)
+            if table is not None and not state.terminal:
+                proof = table.lookup(state)
+                print(f"Tablebase root: team 0 margin {proof.margin:+d}" if proof else "Tablebase root: unknown")
+            result = solve_mcts(search, state, table=table)
     for seat, action in result.line:
         print(f"{seat}: {' '.join(map(str, action.physical_cards())) if not action.is_pass else 'pass'}")
     print(f"Scores: {result.final_state.scores}, finish order: {result.final_state.finish_order}")
