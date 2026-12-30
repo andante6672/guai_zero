@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大怪路子 · 单局复盘</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f4f2;color:#19332e;margin:0;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1260px;margin:auto;padding:22px}header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:16px}small,.dim{color:#536865;font-size:13px}
+header{justify-content:space-between;margin-bottom:14px}nav{position:sticky;top:0;z-index:1;background:#123e36;color:white;border-radius:12px;padding:14px}
+button,input,select{font:inherit;min-width:0}button,select,input[type=search]{background:white;border:1px solid #d5dfdb;padding:6px 10px;color:#163e36;border-radius:7px}button,select{cursor:pointer}
+button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled){background:#d6f2dc}
+input[type=range]{flex:1;accent-color:#f7c86d}input[type=number]{width:65px;border-radius:5px;padding:4px;border:none}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 355px;gap:16px;margin-top:16px}
+section,aside{border:1px solid #dde6e1;border-radius:14px;background:white;padding:16px;margin-bottom:14px}
+.seat{padding:8px;border-bottom:1px solid #e9efec}.seat:last-child{border:0}.active{background:#e1f4e9;border-radius:9px}
+.team0{color:#00665b}.team1{color:#88471d}.cards{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
+.card{background:white;border:1px solid #d6ddda;border-radius:5px;padding:2px 4px;font:bold 15px/1.7 Georgia,serif;box-shadow:0 1px 1px #14332510;white-space:nowrap}
+.red{color:#bc2639}.picked{background:#ffedbe;border-color:#e9b048}
+#move{font-size:18px;margin:7px 0 12px}#move .card{font-size:20px;padding:3px 7px}
+#options{overflow:auto;max-height:54vh;margin-top:10px}#options p{padding:7px;font-size:13px;border-bottom:1px solid #eee;overflow-wrap:anywhere}
+#options .chosen{background:#fff0c9}#options .card{font-size:14px}
+summary{cursor:pointer}#status{color:#05664f;margin-top:10px}#log{width:100%;margin-top:8px}
+@media(max-width:920px){.grid{grid-template-columns:1fr}main{padding:10px}nav{gap:6px}input[type=range]{flex-basis:100%}section,aside{padding:10px}}
+</style>
+<main>
+<header><h1>大怪路子 · 单局复盘</h1><span id="meta"></span></header>
+<nav><button id="prev">← 上一步</button><label>第 <input type="number" min="1" id="step"> 步</label><span id="total"></span>
+<input aria-label="进度" id="range" type="range" min="1"><button id="next">下一步 →</button><button id="skip">下次领出</button><button id="end">终局</button></nav>
+<div class="grid"><div>
+<section><div id="table" class="dim"></div><div id="move"></div><div id="result"></div><div id="rest" class="cards"></div></section>
+<section><div class="line"><h2>行动前 · 六家手牌</h2><small>绿底为行动者，黄色为本步打出的实体牌</small></div>
+<div id="hands"></div></section></div>
+<div><aside><h2>牌局记录</h2><select aria-label="跳到指定动作" id="log"></select><p id="order"></p><p id="status"></p>
+<small>每项候选均经引擎试走，实际动作核对扣牌及三副牌守恒。手牌 ≤ 10 张时另枚举全部组合核对候选集合。</small></aside>
+<aside><h2 id="count"></h2><input type="search" id="filter" placeholder="筛选牌型、点数或花色" style="width:100%;margin-top:9px">
+<div id="options"></div></aside></div></div>
+<small>仅用于复盘的全局视角 · 策略仅读取己方座位可见信息 · 比较点按规则归一化，怪保留实体牌面 · 方向键可逐手切换</small>
+</main>
+<script>
+const game=__GAME__;
+const $=id=>document.getElementById(id), steps=game.steps, n=steps.length;
+let at=0;
+function cards(list,played=[]){
+ const left=played.slice();
+ return list.map(c=>{
+  const j=left.indexOf(c);if(j>=0)left.splice(j,1);
+  return '<span class="card '+('♥♦'.includes(c[0])||c==='BJ'?'red ':'')+(j>=0?'picked':'')+'">'+(c==='BJ'?'大怪':c==='SJ'?'小怪':c)+'</span>'
+ }).join('')
+}
+function label(m){return m[0]+(m[1]?' · '+({BJ:'大怪',SJ:'小怪'}[m[1]]||m[1]):'')}
+function seat(i){return '<b class="team'+i%2+'">座位 '+i+' · '+(i%2?'橙队':'绿队')+'</b>'}
+function options(){
+ const s=steps[at],q=$('filter').value.trim().toUpperCase();
+ const rows=s.moves.map((m,i)=>[m,i]).filter(([m])=>(label(m)+m[2].join(' ')).replaceAll('BJ','大怪').replaceAll('SJ','小怪').includes(q));
+ if(s.probabilities)rows.sort((a,b)=>s.probabilities[b[1]]-s.probabilities[a[1]]);
+ $('count').textContent='合法动作 · '+rows.length+' / '+s.moves.length+(s.probabilities?' · 策略概率':'');
+ $('options').innerHTML=rows.map(([m,i])=>'<p class="'+(i===s.index?'chosen':'')+'">#'+(i+1)+'　'+label(m)+(s.probabilities?'　'+(100*s.probabilities[i]).toFixed(2)+'%':'')+(i===s.index?'　✓ 实际选择':'')+'<span class="cards">'+cards(m[2])+'</span></p>').join('')||'没有匹配项';
+ $('options').scrollTop=0;
+}
+function show(i){
+ at=Math.max(0,Math.min(n-1,i));const s=steps[at],m=s.moves[s.index];
+ $('range').value=$('step').value=at+1;$('log').selectedIndex=at;
+ $('prev').disabled=!at;$('next').disabled=$('end').disabled=at===n-1;
+ const lead=steps.findIndex((r,k)=>k>at&&!r.table);
+ $('skip').disabled=lead<0;$('skip').onclick=()=>show(lead);
+ $('table').innerHTML=s.table?'桌面　'+seat(s.table[0])+'　'+label(s.table[1])+'　'+cards(s.table[1][2])+'　连续过牌 '+s.passes+' 家':'新一轮 · 自由领出';
+ $('move').innerHTML=seat(s.seat)+'　'+label(m)+'　'+cards(m[2]);
+ $('result').innerHTML='余牌 '+s.hands[s.seat].length+' → '+s.rest.length+' 张　'+(s.next<0?'<b>终局　绿队 '+game.scores[0]+' ∶ '+game.scores[1]+' 橙队</b>':(s.cleared?'本轮结束，领出者为 ':'下一手 ')+seat(s.next));
+ $('rest').innerHTML=cards(s.rest)||'已出清';
+ $('hands').innerHTML=s.hands.map((h,k)=>'<div class="seat '+(s.seat===k?'active':'')+'">'+seat(k)+'　'+(h.length?h.length+' 张':'已离场')+'<div class="cards">'+cards(h,s.seat===k?m[2]:[])+'</div></div>').join('');
+ $('order').textContent='本步后出清顺序　'+(s.order.join(' → ')||'暂无');
+ $('status').textContent='✓ 试走与扣牌通过'+(s.exhaustive?' · 枚举一致':'');
+ $('filter').value='';options()
+}
+$('meta').textContent=game.policy.toUpperCase()+'　发牌种子 '+game.seed+'　首发座位 '+game.leader;
+$('total').textContent='/ '+n;$('range').max=$('step').max=n;
+steps.forEach((s,i)=>$('log').add(new Option((i+1)+'　座位 '+s.seat+'　'+label(s.moves[s.index])+(s.cleared?'　收轮':''))));
+$('log').onchange=e=>show(e.target.selectedIndex);$('range').oninput=e=>show(+e.target.value-1);
+$('step').onchange=e=>show(Math.trunc(+e.target.value)-1);$('filter').oninput=options;
+$('prev').onclick=()=>show(at-1);$('next').onclick=()=>show(at+1);$('end').onclick=()=>show(n-1);
+document.onkeydown=e=>{if(!['INPUT','SELECT'].includes(e.target.tagName)){if(e.key==='ArrowRight')show(at+1);if(e.key==='ArrowLeft')show(at-1)}};
+show(0)
+</script>
+</html>

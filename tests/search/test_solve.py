@@ -3,7 +3,7 @@ from io import StringIO
 from pathlib import Path
 import unittest
 
-from guai_zero.exact import ExactSearchBudgetExceeded, solve_root_alpha_beta
+from guai_zero.endgame.exact import ExactSearchBudgetExceeded, solve_root_alpha_beta
 from guai_zero.game import Action, Card, GameEngine, Rank, Suit
 from guai_zero.solve import load_endgame, main, parse_card, solve_exact
 
@@ -19,7 +19,7 @@ class SolverTests(unittest.TestCase):
             parse_card("10")
 
     def test_loaded_example_has_the_expected_one_move_solution(self):
-        path = Path(__file__).resolve().parents[1] / "data/endgames/six_player_last_cards.json"
+        path = Path(__file__).resolve().parents[2] / "data/endgames/six_player_last_cards.json"
         engine = GameEngine()
         state = load_endgame(path, engine)
         self.assertEqual(state, last_card_state(engine))

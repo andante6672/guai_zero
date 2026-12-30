@@ -8,3 +8,9 @@ data/net.pt
 .pytest_cache/
 related_repo/
 *.zip
+.DS_Store
+.idea/
+data/training/
+data/replays/
+data/*.pt
+data/*.pkl

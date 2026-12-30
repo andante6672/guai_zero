@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .exact import Solution, solve_exact
+from guai_zero.endgame.exact import Solution, solve_exact
 from .game import Action, Card, GameEngine, GameState, Rank, Suit
 from .game.card_basics import SUIT_SYMBOLS
 from .mcts import MCTS
@@ -15,7 +15,7 @@ from .mcts.endgame import ExactEndgameSearch, add_endgame_option, configure_endg
 from .mcts.search_options import add_hybrid_options, search_evaluator, validate_hybrid_options
 
 if TYPE_CHECKING:
-    from .tablebase import Tablebase
+    from guai_zero.endgame.tablebase import Tablebase
 
 SUITS = {symbol: suit for suit, symbol in SUIT_SYMBOLS.items()}
 SUITS.update(zip("SHDC", Suit))
@@ -56,7 +56,7 @@ def solve_mcts(
 
 
 def main(argv: list[str] | None = None) -> None:
-    from .tablebase import open_tablebase
+    from guai_zero.endgame.tablebase import open_tablebase
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endgame", type=Path, required=True)
