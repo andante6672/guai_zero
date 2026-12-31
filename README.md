@@ -57,7 +57,7 @@ open data/replays/model-901-17-0-team1.html
 - [六人引擎](src/guai_zero/game)提供 `GameEngine` 的纯状态转移，以及 `GamePlay` 的单局封装和玩家可见观测。
 - [四人原型](src/dglz_sketch)保留独立的实验规则，可用 [原型残局脚本](scripts/demo_endgame.py)运行。
 
-**训练进展。** 同队三人共享暗牌策略。B2 [新增动作评分层](#b2-新增动作评分层)在零初始化时逐步复现第 4 批，短训后直接对第 4 批落后 1.133 分/局。继续保留第 67 节第 4 批。详见[实验记录](docs/training-progress.md)第 89～90 节。
+**训练进展。** 同队三人共享暗牌策略。B2 [拆牌代价第 12 批](#b2-第-12-批训练与独立复测)首测通过 13/14 项，新牌独立复测及保留首测的合并分析均通过 14/14 项。下一轮以该版本为父模型，保留第 98 节第 4 批作回退。详见[实验记录](docs/training-progress.md)第 99～102 节。
 
 ## 运行六人主线
 
@@ -496,6 +496,111 @@ for part in lead teammate opponent; do
     --out "$out/cross-$part"
 done
 ```
+
+### B2 同牌与异牌短训
+
+训练与评测都加 `--same-deal`。两组都冻结第 67 节第 4 批，从零训练同一结构的动作评分层。每批 32 个扰动方向各打两局，正向都用前 32 副牌。负向在 `paired` 组重用对应正向牌，在 `control` 组使用后 32 副牌。两组使用相同的扰动方向、队别和对手。只评第 12 批。`paired/parent` 和 `paired/control` 分别为同牌组直接对第 4 批和异牌组的分差。
+
+在 Windows PowerShell 中从仓库根目录复现第 91 节，需保留第 67 节的指标、父网络和历史对手。使用新输出目录，原参数重跑训练可以从进度文件恢复，评测需要尚未创建的 `arena` 子目录。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$out = "data/training/b2-same-deal-replay"
+& $py -X utf8 -m benchmarks.training.h1_pool --singleton data/training/mac-split-singleton-20261230 --same-deal --train-start 97200 --eval-start 98400 --workers 8 --out $out
+& $py -X utf8 -m benchmarks.arena.h1_pool --root $out --same-deal --workers 8
+```
+
+### B2 评分层倍率诊断
+
+第 92 节读取第 91 节的末批权重和训练记录。冻结基础网络与单张数系数，比较新增评分权重的 0、0.1、0.25、0.5、1、−0.25 倍。复用训练牌，仅作诊断。
+
+```powershell
+$root = "data/training/win-b2-same-deal-20261231"
+& .\.venv\Scripts\python.exe -X utf8 -m benchmarks.diagnostics.residual_scale --root $root --out data/training/b2-residual-scale-replay --workers 8
+```
+
+请使用新的输出目录。`games.json` 记录逐局分差和改选次数，`metrics.json` 中的 `gain` 为相对零倍率的增益，`direction` 为正 0.25 倍减负 0.25 倍的分差。数组依次为均值和 95% 配对区间的两个端点。
+
+### B2 单批更新交叉验证
+
+第 93 节从第 91 节首批记录恢复零初始化的动作评分层。前后各 32 副训练牌分别估计一次 Adam 更新，只将该步的正负四分之一用在另一半牌上，与零更新换边比较。保持基础网络和单张数系数不变。
+
+```powershell
+$root = "data/training/win-b2-same-deal-20261231"
+& .\.venv\Scripts\python.exe -X utf8 -m benchmarks.diagnostics.residual_cross --root $root --out data/training/b2-residual-cross-replay --workers 8
+```
+
+使用新的输出目录。`updates.json` 保存补跑记录、梯度和完整首步，`games.json` 保存逐局分差。`metrics.json` 中 `pool` 沿用训练对手，`h0` 固定对 H0。`forward`、`reverse` 分别是正向、反向相对零更新的增益，`direction` 为正向减反向。数组依次为均值与按发牌重采样的 95% 区间端点。
+
+### B2 等长度负梯度对照
+
+第 94 节读取第 93 节的 `updates.json`、`games.json`、`metrics.json`，以及其中记录的第 91 节目录和模型。把每份负梯度缩放到对应 Adam 首步四分之一的长度，沿用 A、B 两半牌交叉验证。直接复用零更新和 Adam 正向的逐局分差，只补跑负梯度。
+
+```powershell
+$source = "data/training/win-b2-residual-cross-20261231"
+& .\.venv\Scripts\python.exe -X utf8 -m benchmarks.diagnostics.residual_gradient --source $source --out data/training/b2-residual-gradient-replay --workers 8
+```
+
+使用新的输出目录。`deltas.json` 保存实际使用的负梯度向量，`games.json` 保存三种策略的逐局分差。`metrics.json` 中 `raw_minus_zero` 和 `raw_minus_adam` 分别是负梯度相对零更新和 Adam 的平均增益与 95% 配对区间。
+
+### B2 扰动方向稳定性
+
+第 95 节从第 94 节结果目录读取记录，沿用第 91、93 节的训练牌、对手和模型。每个种子在 A、B 两半牌上分别比较 32、64、128 对扰动。每档用两套互不重叠的方向样本，先平均梯度，再缩放到第 94 节的更新长度，换到另一半牌验证。零更新和第一套 32 对的对局直接复用。
+
+```powershell
+$source = "data/training/win-b2-residual-gradient-20261231"
+& .\.venv\Scripts\python.exe -X utf8 -m benchmarks.diagnostics.residual_stability --source $source --out data/training/b2-residual-stability-replay --workers 8
+```
+
+使用新的输出目录。`samples.json` 保存补采的回报和梯度，`deltas.json` 保存两套更新，`games.json` 保存逐局分差。`metrics.json` 中 `mean_cosine` 衡量不同扰动样本的方向一致性，`gain` 和 `vs32` 分别表示相对零更新和 32 对的分差增益及 95% 配对区间，`by_lane` 列出两套更新各自相对零更新的增益。
+
+### B2 低维扰动诊断
+
+第 96 节只复用第 95 节的训练牌。在每个种子的每半组牌上单独拟合主成分，比较 4、8、16 维与 128 维等长度更新在另一半牌上的收益。输出目录须为新目录。
+
+```powershell
+$source = "data/training/win-b2-residual-stability-20261231"
+& .\.venv\Scripts\python.exe -X utf8 -m benchmarks.diagnostics.residual_pca --source $source --out data/training/b2-pca-replay --workers 8
+```
+
+### B2 实体牌点数短训
+
+第 98 节用 `--rank-sum` 冻结第 67 节各自的暗牌网络和单张系数，从零学习一个系数。领出或响应对手时，按候选实际打出的每张牌累加 `(12 - 点数索引) / 10`，再乘以系数加到动作得分。3、2、小王、大王的索引依次为 0、12、13、14。过牌增量为零，接队友时沿用原策略。训练目标仍为本队终局分差除以 8。
+
+在项目根目录执行以下 PowerShell 命令可复现两组短训。需要本地的第 67 节结果、对应网络和历史对手。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$base = "data/training/mac-split-singleton-20261230"
+$history = "data/training/mac-hidden-baseline-20261229/control-901-step480.pt"
+$out = "data/training/b2-rank-sum-replay"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --continue-from "$base/single-main" --history $history --rank-sum --train-start 100200 --eval-start 100602 --seeds 901 907 --out "$out/single-main"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --continue-from "$base/single-confirm" --history $history --rank-sum --train-start 101202 --eval-start 101604 --seeds 911 919 --out "$out/single-confirm"
+& $py -X utf8 -m benchmarks.arena.replay --singleton $out --model-seed 901 --seed 17 --out "$out/replays"
+```
+
+同一轮中断后重跑原命令，从 `progress-*.json` 恢复。每组 `metrics.json` 的 `weights` 保存完整系数，`training` 仅记录本轮可训练系数及其梯度，`checks` 给出七项验收结果。保留原网络文件。下一轮继续带 `--rank-sum`，将 `--continue-from` 指向本轮对应组目录，另设新输出目录和互不重叠的新牌段。程序恢复点数系数的 Adam 状态，按第 5～12 批训练，每批 64 副，每组评测从指定起点和起点加 200 处各取 48 副。两组之间也需分开发牌。
+
+### B2 第 12 批训练与独立复测
+
+第 99 节直接续训点数系数。第 101 节从相同的第 4 批另开分支，冻结点数系数，增加 `--split-cost`，只训练拆牌代价。领出或响应对手时，每种只打出一部分的实体点数扣一次代价。新系数从零开始，独立初始化 Adam，沿用全局批号 5～12。下列命令在项目根目录运行，需要第 98 节两组结果及其依赖的网络文件。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$parent = "data/training/win-b2-rank-sum-20261231"
+$history = "data/training/mac-hidden-baseline-20261229/control-901-step480.pt"
+$rank = "data/training/b2-rank-long-replay"
+$cost = "data/training/b2-split-cost-replay"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --continue-from "$parent/single-main" --history $history --seeds 901 907 --train-start 103002 --eval-start 103602 --out "$rank/single-main"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --continue-from "$parent/single-confirm" --history $history --seeds 911 919 --train-start 104004 --eval-start 104604 --out "$rank/single-confirm"
+& $py -X utf8 -m benchmarks.arena.rank_holdout --root $rank --starts 105006 105204
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --split-cost --continue-from "$parent/single-main" --history $history --seeds 901 907 --train-start 106002 --eval-start 106602 --out "$cost/single-main"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --split-cost --continue-from "$parent/single-confirm" --history $history --seeds 911 919 --train-start 107004 --eval-start 107604 --out "$cost/single-confirm"
+& $py -X utf8 -m benchmarks.arena.rank_holdout --root $cost --starts 108006 108204
+& $py -X utf8 -m benchmarks.arena.rank_recheck --root $cost --starts 109002 109202 110004 110204 --holdout 108006 108204
+```
+
+`rank_holdout` 固定两组各自的初始和末批系数，按 H1、H2 的顺序各用 48 副新牌。第 102 节的 `rank_recheck` 只评测一次，两组各两批 48 副。它在 `recheck/metrics.json` 中分别记录独立复测（`independent`）和保留首测的合并结果（`pooled`），不会覆盖首次验收。留出和复测均要求使用新的输出子目录。续训时保留该轮完整目录，以便排除留出和复测牌。其他分支用过的牌也要另行避开。
 
 ### 过牌得分对照
 

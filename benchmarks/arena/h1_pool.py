@@ -1,4 +1,4 @@
-"""Paired generalization checks against the standard singleton continuation."""
+"""Paired generalization checks for the section 67 trials."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -25,10 +25,12 @@ def load_runs(root, variant="mixed"):
         control, candidate = [json.loads((root / f"{mode}-{group}/metrics.json").read_text())
                               for mode in ("control", variant)]
         keys = ("parent", "history", "train_start", "eval_starts", "initial", "prior_updates", "sigma", "step")
-        if (control["h1_pool"] or control.get("reset_adam") or control.get("residual")
+        if (control["h1_pool"] or control.get("reset_adam") or control.get("same_deal")
+                or control.get("residual", False) != (variant == "paired")
                 or candidate["h1_pool"] != (variant == "mixed")
                 or candidate.get("reset_adam", False) != (variant == "reset")
-                or candidate.get("residual", False) != (variant == "residual")
+                or candidate.get("residual", False) != (variant in ("residual", "paired"))
+                or candidate.get("same_deal", False) != (variant == "paired")
                 or any(control[k] != candidate[k] for k in keys)
                 or control["weights"].keys() != candidate["weights"].keys()
                 or len(control["weights"]) != 2 or models.keys() & control["weights"].keys()):
@@ -38,10 +40,12 @@ def load_runs(root, variant="mixed"):
         history, starts = control["history"], control["eval_starts"]
         groups[group] = list(control["weights"])
         for seed in groups[group]:
-            if variant == "residual":
-                params = candidate["weights"][seed]
-                if (params["singleton"] != control["initial"][seed]
-                        or params["residual"] != candidate["training"][seed][-1]["weight"]):
+            for run in (control, candidate):
+                if not run.get("residual"):
+                    continue
+                params = run["weights"][seed]
+                if (params["singleton"] != run["initial"][seed]
+                        or params["residual"] != run["training"][seed][-1]["weight"]):
                     raise ValueError("Expected frozen singleton and final action readout")
             models[seed] = (Path(control["parent"]) / f"actor-{seed}.pt",
                             {"parent": control["initial"][seed], "control": control["weights"][seed],
@@ -113,11 +117,14 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--reset-adam", action="store_true", help="Evaluate the paired Adam experiment")
     modes.add_argument("--residual", action="store_true", help="Evaluate the action readout")
+    modes.add_argument("--same-deal", action="store_true", help="Compare same-deal and distinct-deal readouts")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     variant = "reset" if args.reset_adam else "mixed"
     if args.residual:
         variant = "residual"
+    if args.same_deal:
+        variant = "paired"
     models, groups, history, starts = load_runs(args.root, variant)
     summary = partial(summarize, variant=variant)
     out = args.root / "arena"

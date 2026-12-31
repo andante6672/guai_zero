@@ -1,4 +1,4 @@
-"""Paired section 67 trials against the standard singleton continuation."""
+"""Paired section 67 trials with a matched training budget."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
@@ -12,6 +12,8 @@ def prepare(args):
     variant = "reset" if getattr(args, "reset_adam", False) else "mixed"
     if getattr(args, "residual", False):
         variant = "residual"
+    if getattr(args, "same_deal", False):
+        variant = "paired"
     starts = [args.eval_start + i * 198 for i in range(4)]
     runs = []
     used = set()
@@ -29,7 +31,8 @@ def prepare(args):
                                      history=Path(previous["history"]), seeds=group_seeds,
                                      train_start=args.train_start + index * 8 * pilot.arena.GAMES,
                                      split_singletons=False, learn_pass=False, h1_pool=mode == "mixed",
-                                     reset_adam=mode == "reset", residual=mode == "residual")
+                                     reset_adam=mode == "reset", same_deal=mode == "paired",
+                                     residual=mode == "residual" or variant == "paired")
             pilot.configure_round(run, starts)
             if any(len(log) != 4 for log in run.updates.values()) or run.rounds != 8:
                 raise ValueError("Expected the frozen fourth-batch singleton parent")
@@ -55,6 +58,8 @@ def main():
                        help="Compare fresh Adam against restored Adam using the original opponent pool")
     modes.add_argument("--residual", action="store_true",
                        help="Freeze the singleton parent and train a zero-initialized action readout")
+    modes.add_argument("--same-deal", action="store_true",
+                       help="Train two action readouts, reusing each positive deal for the paired arm only")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     runs, starts = prepare(args)
@@ -74,6 +79,8 @@ def main():
                           weights={s: log[-1]["weight"] for s, log in logs.items()})
             if run.reset_adam:
                 report["reset_adam"] = True
+            if run.same_deal:
+                report["same_deal"] = True
             if run.residual:
                 report["residual"] = True
                 report["weights"] = {s: dict(singleton=run.initial[s], residual=log[-1]["weight"])

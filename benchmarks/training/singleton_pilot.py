@@ -1,4 +1,4 @@
-"""Learn singleton scores and optional pass adjustments for pre-head responses."""
+"""Learn singleton, pass or physical rank adjustments for a hidden policy."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -11,12 +11,24 @@ import torch
 
 from guai_zero.encoder.features import action_features, observation_features
 from guai_zero.game import GamePlay
+from guai_zero.game.card_basics import RANK_ORDER_DEFAULT, Rank
 from guai_zero.game.hand_code import RANK_TOTAL, patch_entries
 from guai_zero.network import NetEvaluator, load_checkpoint
 from guai_zero.strategy.heuristic import choose
 from benchmarks.training import actor_critic_pilot as arena
 from benchmarks.diagnostics.first_choice import context
 from benchmarks.training.parameter_pilot import PAIRS, SIGMA, STEP, loss_gradient, play, promotion_checks
+
+
+def rank_sum(move):
+    """Sum signed distances from rank two over the physical cards spent."""
+    two = RANK_ORDER_DEFAULT[Rank.TWO]
+    return sum((two - rank) * RANK_TOTAL[packed] for rank, packed in patch_entries(move.cards)) / 10
+
+
+def split_count(hand, move):
+    """Count physical ranks used only in part, including either joker rank."""
+    return sum(RANK_TOTAL[hand[r]] > RANK_TOTAL[packed] for r, packed in patch_entries(move.cards))
 
 
 def singleton_delta(hand, move):
@@ -59,6 +71,11 @@ class SingletonPolicy:
         if model.reveal:
             raise ValueError("Expected a hidden policy")
         self.base = NetEvaluator(model)
+        self.rank_sum = 0.0
+        self.split_cost = 0.0
+        if isinstance(weight, dict) and "rank_sum" in weight:
+            self.split_cost = weight.get("split_cost", 0.)
+            self.rank_sum, weight = weight["rank_sum"], weight["singleton"]
         if isinstance(weight, dict) and "residual" in weight:
             residual, weight = weight["residual"], weight["singleton"]
         self.weight = weight
@@ -73,7 +90,8 @@ class SingletonPolicy:
         if obs.player != obs.curr_player:
             raise ValueError("Expected the acting player's observation")
         adjust = self.weight and not obs.finish_order and context(obs) == "opponent"
-        if not adjust and self.residual is None:
+        rank_adjust = (self.rank_sum or self.split_cost) and context(obs) != "teammate"
+        if not adjust and self.residual is None and not rank_adjust:
             return self.base(obs, moves)
         states = torch.from_numpy(observation_features(obs)[None])
         actions = torch.from_numpy(action_features(moves)[None])
@@ -82,6 +100,10 @@ class SingletonPolicy:
         if adjust:
             change = logits.new_tensor([singleton_delta(obs.hand, m) for m in moves])
             scores = singleton_logits(scores, change, moves, self.weight)
+        if rank_adjust:
+            scores = scores + self.rank_sum * scores.new_tensor([rank_sum(m) for m in moves])
+            if self.split_cost:
+                scores = scores - self.split_cost * scores.new_tensor([split_count(obs.hand, m) for m in moves])
         return scores.softmax(-1).numpy(), float(value.item())
 
 
@@ -108,6 +130,13 @@ def restore_updates(weight, optimizer, updates, pass_weight=None):
 
 
 def configure_round(args, starts):
+    learn_rank = getattr(args, "rank_sum", False)
+    learn_cost = getattr(args, "split_cost", False)
+    if learn_cost and not learn_rank:
+        raise ValueError("Split cost requires --rank-sum")
+    args.frozen_batches = 0
+    if learn_rank and not args.continue_from:
+        raise ValueError("Rank sum needs a frozen singleton parent")
     args.rounds = arena.ROUNDS
     args.updates = {s: [] for s in args.seeds}
     args.initial = {s: 0.0 for s in args.seeds}
@@ -116,7 +145,10 @@ def configure_round(args, starts):
         if args.out.resolve() == args.continue_from.resolve():
             raise ValueError("Use a separate output directory")
         previous = json.loads((args.continue_from / "metrics.json").read_text())
-        if (previous.get("residual") or set(previous["weights"]) != set(map(str, args.seeds))
+        if (learn_cost and not previous.get("rank_sum")) or (previous.get("split_cost") and not learn_cost):
+            raise ValueError("Split cost requires a rank-sum parent and must be retained on continuation")
+        if (previous.get("residual") or (previous.get("rank_sum") and not learn_rank)
+                or set(previous["weights"]) != set(map(str, args.seeds))
                 or bool(previous.get("weight_order")) != args.split_singletons
                 or (previous.get("learn_pass") and not args.learn_pass)
                 or Path(previous["history"]).resolve() != args.history.resolve()
@@ -124,18 +156,44 @@ def configure_round(args, starts):
             raise ValueError("Singleton parent configuration mismatch")
         args.parent = Path(previous["parent"])
         length = len(previous["training"][str(args.seeds[0])])
+        args.frozen_batches = previous.get("frozen_batches", 0)
         args.rounds = 2 * length
         used.update(previous.get("prior_deals", []))
         used.update(range(previous["train_start"], previous["train_start"] + length * arena.GAMES))
         for start in previous["eval_starts"]:
             used.update(range(start, start+48))
+        root = args.continue_from.parent
+        holdout = root / "holdout/metrics.json"
+        if previous.get("rank_sum") and holdout.exists():
+            for start in json.loads(holdout.read_text())["starts"]:
+                used.update(range(start, start+48))
+        recheck = root / "recheck/starts.json"
+        if previous.get("rank_sum") and recheck.exists():
+            for start in json.loads(recheck.read_text()):
+                used.update(range(start, start+48))
         for s in args.seeds:
             logs = previous["training"][str(s)]
             earlier = previous.get("prior_updates", {}).get(str(s), [])
-            if (not length or len(logs) != length or logs[-1]["weight"] != previous["weights"][str(s)]
-                    or [b["batch"] for b in logs] != list(range(len(earlier)+1, len(earlier)+length+1))):
+            saved = previous["weights"][str(s)]
+            key = "split_cost" if previous.get("split_cost") else "rank_sum"
+            expected = saved[key] if previous.get("rank_sum") else saved
+            offset = previous.get("frozen_batches", 0) + len(earlier)
+            if (not length or len(logs) != length or logs[-1]["weight"] != expected
+                    or [b["batch"] for b in logs] != list(range(offset+1, offset+length+1))):
                 raise ValueError("Incomplete singleton parent training log")
-            args.initial[s] = logs[-1]["weight"]
+            args.initial[s] = saved
+            if learn_cost and not previous.get("split_cost"):
+                # Preserve global batch numbers but start Adam at zero for the new scalar.
+                args.frozen_batches = offset + length
+                args.initial[s] = dict(saved, split_cost=0.)
+                continue
+            if learn_rank and not previous.get("rank_sum"):
+                if length != 4 or earlier or not isinstance(saved, (int, float)):
+                    raise ValueError("Rank sum starts at the fourth singleton batch")
+                # Begin a new optimizer and RNG schedule for the new coefficient.
+                args.rounds = arena.ROUNDS
+                args.initial[s] = dict(singleton=saved, rank_sum=0.)
+                continue
             args.updates[s] = earlier + [{k: b[k] for k in ("weight", "gradient", "reset_adam") if k in b}
                                         for b in logs]
     args.prior_deals = sorted(used)
@@ -169,6 +227,12 @@ def fit(args, seed):
     params = [weight, pass_weight] if learn_pass else [weight]
     optimizer = torch.optim.Adam(params, lr=STEP)
     restore_updates(weight, optimizer, args.updates[seed], pass_weight)
+    learn_rank = getattr(args, "rank_sum", False)
+    coefficient = "split_cost" if getattr(args, "split_cost", False) else "rank_sum"
+    if learn_rank:
+        actor = SingletonPolicy(actor.base.model, args.initial[seed])
+        if weight.item() != args.initial[seed][coefficient]:
+            raise ValueError("Restored coefficient does not match parent")
     residual = getattr(args, "residual", False)
     if residual:
         if split or learn_pass or weight.item() != args.initial[seed]:
@@ -184,17 +248,24 @@ def fit(args, seed):
             return {"singleton": values[0], "pass": values[1]}
         return values if split or residual else values[0]
 
-    offset = len(args.updates[seed])
+    offset = getattr(args, "frozen_batches", 0) + len(args.updates[seed])
     others["parent"] = arena.greedy(SingletonPolicy(actor.base.model, args.initial[seed]))
     progress = args.out / f"progress-{seed}.json"
     config = dict(seed=seed, parent=str(path), history=str(args.history), train_start=args.train_start,
                   split=split, prior=args.updates[seed], sigma=SIGMA, step=STEP, games=arena.GAMES)
+    if learn_rank:
+        config["rank_sum"] = args.initial[seed]
+        if coefficient == "split_cost":
+            config["frozen_batches"] = args.frozen_batches
     if learn_pass:
         config["learn_pass"] = True
     if h1_pool:
         config["h1_pool"] = True
     if residual:
         config["residual"] = True
+    same_deal = getattr(args, "same_deal", False)
+    if same_deal:
+        config["same_deal"] = True
     if getattr(args, "reset_adam", False):
         config["reset_adam"] = True
     log = []
@@ -223,16 +294,20 @@ def fit(args, seed):
             for j, sign in enumerate((1, -1)):
                 if residual:
                     actor.residual = weight.detach() + sign * SIGMA * noise[i, :, 0]
+                elif learn_rank:
+                    setattr(actor, coefficient, center[0] + sign * SIGMA * draws[0, i].item())
                 else:
                     actor.weight = pack([w + sign * SIGMA * z for w, z in zip(center, draws[:, i].tolist())])
-                deal = args.train_start + batch * arena.GAMES + i + j * PAIRS
+                # Reserve the same block in both arms. Only the negative deal changes.
+                deal = args.train_start + batch * arena.GAMES + i + (0 if same_deal else j * PAIRS)
                 env = GamePlay()
                 env.engine = arena.ArenaEngine()
                 reward, choices = play(env, actor, others[other], side, deal)
                 env.engine.moves.cache_clear()
                 scores[i, j] = reward
                 games.append(dict(deal=deal, team=side, opponent=other, reward=reward,
-                                  weight=actor.weight, decisions=len(choices)))
+                                  weight=getattr(actor, coefficient) if learn_rank else actor.weight,
+                                  decisions=len(choices)))
         gradient = loss_gradient(noise, scores).flatten()
         weight.grad = gradient[:weight.numel()]
         if learn_pass:
@@ -278,6 +353,10 @@ def main():
                        help="Learn separate weights for group strength and within-group cards")
     modes.add_argument("--learn-pass", action="store_true",
                        help="Learn a pass bias alongside the shared singleton weight")
+    modes.add_argument("--rank-sum", action="store_true",
+                       help="Freeze the singleton coefficient and learn the physical rank sum weight")
+    parser.add_argument("--split-cost", action="store_true",
+                        help="With --rank-sum, freeze both coefficients and learn a per-rank split cost")
     args = parser.parse_args()
     starts = (args.eval_start, args.eval_start + 200)
     if len(set(args.seeds)) != 2 or min(*args.seeds, args.train_start, args.eval_start) < 0:
@@ -291,6 +370,9 @@ def main():
     with ProcessPoolExecutor(2, mp_context=ctx) as pool:
         training = dict(zip(args.seeds, pool.map(partial(fit, args), args.seeds)))
     weights = {s: log[-1]["weight"] for s, log in training.items()}
+    if args.rank_sum:
+        coefficient = "split_cost" if args.split_cost else "rank_sum"
+        weights = {s: {**args.initial[s], coefficient: w} for s, w in weights.items()}
     rows = []
     with ProcessPoolExecutor(4, mp_context=ctx, initializer=init_arena, initargs=(args, weights)) as pool:
         for start in starts:
@@ -302,6 +384,10 @@ def main():
                   parent=str(args.parent), history=str(args.history), train_start=args.train_start,
                   eval_starts=starts, sigma=SIGMA, step=STEP)
     report["checks"] = promotion_checks(report)
+    if args.rank_sum:
+        report["rank_sum"] = True
+    if args.split_cost:
+        report.update(split_cost=True, frozen_batches=args.frozen_batches)
     if args.split_singletons:
         report["weight_order"] = ["strength", "cards"]
     if args.learn_pass:

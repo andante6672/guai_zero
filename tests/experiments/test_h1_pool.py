@@ -81,10 +81,49 @@ class H1PoolTests(unittest.TestCase):
             runs, _ = prepare(args)
             self.assertEqual([r.residual for r in runs], [False, True, False, True])
             self.assertFalse(any(r.h1_pool or r.reset_adam for r in runs))
+            args.residual, args.same_deal = False, True
+            runs, _ = prepare(args)
+            self.assertTrue(all(r.residual and not r.h1_pool and not r.reset_adam for r in runs))
+            self.assertEqual([r.same_deal for r in runs], [False, True, False, True])
             for overlap in (300, 3500, 4000):
                 args.eval_start = overlap
                 with self.assertRaisesRegex(ValueError, "disjoint"):
                     prepare(args)
+
+    def test_same_deal_changes_only_negative_deals_and_guards_resume(self):
+        from argparse import Namespace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from benchmarks.training import singleton_pilot as pilot
+        from guai_zero.network import PolicyValueNet, save_checkpoint
+
+        def play(env, actor, other, side, deal):
+            calls.append((deal, side, actor.residual.tolist()))
+            return 0., []
+
+        with TemporaryDirectory() as folder, patch.object(pilot, "play", play):
+            root = Path(folder)
+            save_checkpoint(root/"actor-3.pt", PolicyValueNet(8, reveal=False))
+            args = Namespace(parent=root, history=root/"actor-3.pt", out=root,
+                             initial={3: 0.}, updates={3: []}, rounds=2, train_start=800, residual=True)
+            calls = []
+            control = pilot.fit(args, 3)
+            original, calls = calls, []
+            args.same_deal = True
+            with self.assertRaisesRegex(ValueError, "resume configuration"):
+                pilot.fit(args, 3)
+            args.out = root/"paired"
+            args.out.mkdir()
+            paired = pilot.fit(args, 3)
+            self.assertEqual(len(calls), 128)
+            for i, (deal, side, perturbation) in enumerate(calls):
+                self.assertEqual(deal, 800 + i // 64 * 64 + i % 64 // 2)
+                self.assertEqual(original[i], (deal + i % 2 * 32, side, perturbation))
+            for a, b in zip(control, paired):
+                self.assertEqual([g["opponent"] for g in a["games"]], [g["opponent"] for g in b["games"]])
+            self.assertEqual(pilot.fit(args, 3), paired)
 
     def test_reset_keeps_policy_and_restarts_adam_once_even_after_resume(self):
         from argparse import Namespace
