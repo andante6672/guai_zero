@@ -87,24 +87,33 @@ class SingletonPolicy:
 
     @torch.inference_mode()
     def __call__(self, obs, moves):
+        scores, value = self.scores(obs, moves)
+        return scores.softmax(-1).numpy(), float(value.item())
+
+    @torch.no_grad()
+    def scores(self, obs, moves, *, return_embeddings=False):
         if obs.player != obs.curr_player:
             raise ValueError("Expected the acting player's observation")
         adjust = self.weight and not obs.finish_order and context(obs) == "opponent"
         rank_adjust = (self.rank_sum or self.split_cost) and context(obs) != "teammate"
-        if not adjust and self.residual is None and not rank_adjust:
-            return self.base(obs, moves)
         states = torch.from_numpy(observation_features(obs)[None])
         actions = torch.from_numpy(action_features(moves)[None])
-        logits, value = self.base.model(states, actions, residual=self.residual)
+        logits, value, *features = self.base.model(states, actions, residual=self.residual,
+                                                  return_embeddings=return_embeddings)
         scores = logits[0]
         if adjust:
             change = logits.new_tensor([singleton_delta(obs.hand, m) for m in moves])
             scores = singleton_logits(scores, change, moves, self.weight)
+        if return_embeddings or (rank_adjust and self.split_cost):
+            splits = scores.new_tensor([split_count(obs.hand, m) for m in moves])
         if rank_adjust:
             scores = scores + self.rank_sum * scores.new_tensor([rank_sum(m) for m in moves])
             if self.split_cost:
-                scores = scores - self.split_cost * scores.new_tensor([split_count(obs.hand, m) for m in moves])
-        return scores.softmax(-1).numpy(), float(value.item())
+                scores = scores - self.split_cost * splits
+        if return_embeddings:
+            state, action = features
+            return scores, value, state[0], action[0], splits
+        return scores, value
 
 
 def restore_updates(weight, optimizer, updates, pass_weight=None):

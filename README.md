@@ -57,7 +57,7 @@ open data/replays/model-901-17-0-team1.html
 - [六人引擎](src/guai_zero/game)提供 `GameEngine` 的纯状态转移，以及 `GamePlay` 的单局封装和玩家可见观测。
 - [四人原型](src/dglz_sketch)保留独立的实验规则，可用 [原型残局脚本](scripts/demo_endgame.py)运行。
 
-**训练进展。** 同队三人共享暗牌策略。B2 [拆牌代价第 12 批](#b2-第-12-批训练与独立复测)首测通过 13/14 项，新牌独立复测及保留首测的合并分析均通过 14/14 项。下一轮以该版本为父模型，保留第 98 节第 4 批作回退。详见[实验记录](docs/training-progress.md)第 99～102 节。
+**训练进展。** 同队三人共享暗牌策略。B2.2 已完成两种子同预算对照。I128 对局面变化更敏感，尚未超过 A128、N128。稳定版保留[第 12 批](#b2-第-12-批训练与独立复测)。[B2.4 大网络跨机长训](docs/b24-long-run.md)可独立于 [B2.3 温度对照](#b23-离线运行-i128-训练温度对照)运行。详见[实验记录](docs/training-progress.md)第 114～118 节。
 
 ## 运行六人主线
 
@@ -601,6 +601,113 @@ $cost = "data/training/b2-split-cost-replay"
 ```
 
 `rank_holdout` 固定两组各自的初始和末批系数，按 H1、H2 的顺序各用 48 副新牌。第 102 节的 `rank_recheck` 只评测一次，两组各两批 48 副。它在 `recheck/metrics.json` 中分别记录独立复测（`independent`）和保留首测的合并结果（`pooled`），不会覆盖首次验收。留出和复测均要求使用新的输出子目录。续训时保留该轮完整目录，以便排除留出和复测牌。其他分支用过的牌也要另行避开。
+
+### B2 拆牌代价第 13～28 批
+
+从第 101 节拆牌版的两个组目录分别恢复第 12 批。保留第 102 节复测目录和留出对手的评测记录。旧系数与网络继续冻结，拆牌代价继承此前 8 次 Adam 更新。每种子继续 16 批 × 64 副，正式验收仅用第 28 批。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$parent = "data/training/win-b2-split-cost-20270101"
+$history = "data/training/mac-hidden-baseline-20261229/control-901-step480.pt"
+$out = "data/training/b2-split-cost-long2-replay"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --split-cost --continue-from "$parent/single-main" --history $history --seeds 901 907 --train-start 111000 --eval-start 112200 --out "$out/single-main"
+& $py -X utf8 -m benchmarks.training.singleton_pilot --rank-sum --split-cost --continue-from "$parent/single-confirm" --history $history --seeds 911 919 --train-start 113004 --eval-start 114204 --out "$out/single-confirm"
+& $py -X utf8 -m benchmarks.arena.rank_holdout --root $out --starts 115002 115200 --workers 8
+```
+
+两组分别与各自的第 12 批同牌换边比较。H1、H2 各用另外 48 副牌，单独报告。以上发牌只用于复现第 103 节，后续训练与评测须换新牌段。
+
+### B2.1 局面条件化策略学习
+
+[训练入口](benchmarks/training/conditional_pilot.py)从拆牌版第 12 批主组的基础网络和三项系数恢复冻结策略 P。S 学习全局修正量，N8、N128 使用状态嵌入、动作嵌入及拆牌数预测修正量。局内按当前策略采样本队三席的可选动作，整局只用终局团队分差除以 8。每局计算所选动作对数概率之和的梯度，整批按同对手其他牌的平均回报减基线，按局平均。采用 Adam，学习率 0.001，裁剪前的梯度范数与实际更新幅度写入检查点。
+
+在项目根目录运行，需保留第 101 节的 `metrics.json` 及其中引用的基础网络和历史对手。复现请使用单独目录。进程数可按 CPU 和可用内存调整。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$parent = "data/training/win-b2-split-cost-20270101/single-main/metrics.json"
+$out = "data/training/b21-curve-replay"
+foreach ($stage in 256, 1024, 4096, 16384) {
+    & $py -X utf8 -m benchmarks.training.conditional_pilot --parent $parent --out $out --target $stage --workers 5
+    if ($LASTEXITCODE) { break }
+    & $py -X utf8 -m benchmarks.training.conditional_eval --parent $parent --out $out --stage $stage --workers 3
+    if ($LASTEXITCODE) { break }
+}
+```
+
+每个配置及种子的 `progress.pt` 可断点恢复，达到节点时另存 `256.pt` 等快照。发牌从 120000 起，每个种子按牌号、阵营重建随机流，各配置共用相同安排。每 16 局更新的三组贯穿中期，每 64 局更新的 N8、N128 对照截至 1,024 局。[开发评测](benchmarks/training/conditional_eval.py)按节点依次运行，读取上个节点的 `dev-*.json` 计算同牌变化。每次同时运行冻结基线作为零步对照。开发牌 186000～186047 仅供观察曲线。训练牌预留到 185535，正式验收另取新牌。详见[实验设计](docs/training-roadmap.md#局面条件化策略学习)。
+
+### B2.1 训练温度对照
+
+温度 0.3 对照只跑 N8、N128，每 16 局更新一次。复用温度 1 的训练牌、开发牌、种子、对手与冻结父模型，建立独立的输出目录。检查点包含训练温度，跨温度恢复会被拒绝。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$parent = "data/training/win-b2-split-cost-20270101/single-main/metrics.json"
+$out = "data/training/b21-t03-replay"
+& $py -X utf8 -m benchmarks.training.conditional_pilot --parent $parent --out $out --temperature 0.3 --target 16384 --workers 4
+if ($LASTEXITCODE -eq 0) {
+    foreach ($stage in 256, 1024, 4096, 16384) {
+        & $py -X utf8 -m benchmarks.training.conditional_eval --parent $parent --out $out --temperature 0.3 --stage $stage --workers 4
+        if ($LASTEXITCODE) { break }
+    }
+}
+```
+
+训练中使用 `softmax(z / T)` 采样，求导使用同一分布的对数概率。贪心评测使用未缩放分数。温度 0.3 的开发评测在所有 48 副牌上同时跑贪心和采样，P 也按相同方式出牌。对手策略不变。`gain` 对 H0 和历史对手等权计算贪心增益，`sample_gain` 和 `greedy_gain` 对 P、H0、历史对手等权，分别比较相同出牌方式下相对 P 的增益。温度 1 的原始评测仍仅采样前 12 副，比较采样结果时须对齐牌段和温度。
+
+### B2.1 离线运行 A128 与 N128 对照
+
+在已有第 107 节完整训练目录的 Windows 电脑上执行。使用本机 `.venv`，不需要联网。请在项目根目录打开 PowerShell，运行一次下列命令。
+
+```powershell
+.\scripts\run_b21_action_control.cmd
+```
+
+[启动脚本](scripts/run_b21_action_control.cmd)调用[实验程序](benchmarks/training/action_control.py)。保留 `data/training/win-b21-t03-20270101` 的两个 N128 种子快照、`calibration.json` 及第 12 批与历史模型文件。程序核对种子、模型指纹、发牌、对手和温度，复用已经完成的 N128，只从第 12 批训练 A128。新增分支从第一步起屏蔽状态嵌入，拆牌数仍含部分手牌信息。两个种子各训练 16,384 局，每 16 局更新一次，温度 0.3。报告 256、1,024、4,096 和 16,384 局的原始版及去均值版。校准取训练牌 120000～120031，沿用第 109 节规则。四个节点均在 186000～186047 换边测贪心与采样。末节点另在 186336～186527 共 192 副预留开发牌上换边测贪心，单独报告。正式晋级需另取新牌。
+
+预计总计约 1～1.5 小时，取决于机器负载。保持窗口打开并避免系统睡眠。请勿同时启动两份。结果保存到 `data/training/b21-action-control/`。看到 `DONE` 后可分享其中的 `results.zip`，包含汇总、训练统计及配对逐局结果。请在本机保留模型和检查点。报告中的 `N128-minus-A128-centered` 为同牌去均值 N128 减 A128 的差异，`gain` 比较 H0 和历史对手的等权增益，`direct` 比较各自对 P 的分差。压缩包不含模型权重。
+
+训练每 16 局在同一目录写入独立临时文件，关闭文件后替换 `progress.pt`。替换遇到权限错误时最多尝试 8 次。若持续失败，终端会打印已写完的临时副本路径。保留现场，确认原进程已结束、目录可写后重新执行同一命令。脚本只从已成功保存的 `progress.pt` 恢复，按原发牌与采样流重算未提交的批次，并复用已完成的整组评测。无需手动改名或覆盖检查点。
+
+仅需检查环境时可加 `--smoke`。小规模试跑使用独立的 `b21-action-smoke` 目录，不会参与正式对照。
+
+### B2.1 A128 与 N128 对照结果
+
+对照已完成，结果保存在 `data/training/b21-action-control/`。训练脚本从温度 0.3 的 N128 实验恢复四个参考快照，两个种子各完成 16,384 局，再从第 12 批独立训练 A128。完整目录需保留 `win-b21-t03-20270101` 与第 12 批检查点。
+
+最终 192 副开发牌上，N128 减 A128 的贪心固定对手增益为 −0.021 [−0.085, 0.039] 分/局，直接分差为 +0.053 [−0.070, 0.177]。去均值后分别为 −0.001 [−0.072, 0.074] 和 −0.046 [−0.181, 0.087]。尚未发现局面嵌入的额外收益。两模型均未晋级。
+
+[完整结果包](data/training/b21-action-control/results.zip) · [逐局总结](data/training/b21-action-control/summary.json) · [交互曲线](data/training/b21-action-control/curves.html) · [第 111～112 节实验记录](docs/training-progress.md#111-b21-a128-与-n128-完整训练对照--2027-01-01)
+
+### B2.2 离线运行 I128 交互对照
+
+在项目根目录的 PowerShell 中运行[启动脚本](scripts/run_b22_interaction.cmd)，预计约 1～2 小时，取决于机器负载。
+
+```powershell
+.\scripts\run_b22_interaction.cmd
+```
+
+保留本机第 12 批、历史对手、`win-b21-t03-20270101` 和 `b21-action-control` 下的模型与报告。脚本检查 A128、N128 四个节点的快照与指纹，两个种子各从第 12 批新训 I128 16,384 局。诊断用的拟合权重不会载入。每 16 局保存并更新一次，温度 0.3，奖励仍为终局团队分差除以 8。请避免睡眠或重复启动。若中断，等原进程退出后重跑同一命令，自动读取 `progress.pt` 并复用完整评测组。可加 `--smoke` 在独立目录试跑。
+
+程序按 B2.1 的训练牌校准，在 256、1,024、4,096、16,384 局对比原始和去均值版本。每个节点在相同的 48 副开发牌上换边测贪心与采样，末节点另在 186528～186719 的 192 副开发牌上换边测贪心。重点看 `final-192` 的 `I128-minus-A128-centered` 和 `I128-minus-N128-centered`。其中 `gain` 衡量固定对手组的增益差，`direct` 衡量对第 12 批的分差变化。各项依次给出均值和 95% 配对区间的下、上限。
+
+看到 `DONE` 后分享 `data/training/b22-interaction-control/results.zip` 即可。包内有训练统计、交互诊断、逐局评测和汇总，模型和断点留在本机。本轮不会自动晋级。
+
+本轮已经完成。去均值 I128 在 192 副开发牌上直接对第 12 批领先 0.289 分/局，固定对手增益为 +0.096 [−0.017, +0.207]。后期追加训练没有带来跨种子一致的增益。[交互曲线](data/training/b22-interaction-control/curves.html) · [冻结复核](data/training/b22-interaction-control/frozen.json)
+
+### B2.3 离线运行 I128 训练温度对照
+
+从项目根目录运行[脚本](scripts/run_b23_temperature.cmd)，预计约 50～90 分钟，视机器负载而定。
+
+```powershell
+.\scripts\run_b23_temperature.cmd
+```
+
+保留第 12 批、历史模型及 `data/training/b22-interaction-control` 的训练报告与四节点快照。脚本核对温度 0.3 组（T03）的指纹，只从第 12 批新训温度 0.1 组（T01）。两种子各 16,384 局，每 16 局更新一次，其余设置沿用 B2.2。两组都报告原始和去均值策略。四节点在固定 48 副开发牌上测贪心和统一温度 0.1 的采样，最终在 186720～186911 额外 192 副开发牌上测贪心。主要看 `final-192` 的 `T01-minus-T03` 原始贪心固定对手增益差和对第 12 批的分差变化，去均值对照单列。
+
+避免休眠或并发启动。中断后等进程退出，重跑同一命令恢复。看到 `DONE` 后可分享 `data/training/b23-temperature-control/results.zip`，保留本机模型和断点。可加 `--smoke` 在独立目录试跑。不会自动晋级。
 
 ### 过牌得分对照
 

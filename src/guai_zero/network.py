@@ -77,7 +77,7 @@ class PolicyValueNet(nn.Module):
         self.action_embedding[0] = layer
 
     def forward(self, states: torch.Tensor, actions: torch.Tensor, mask: torch.Tensor | None = None,
-                *, residual: torch.Tensor | None = None):
+                *, residual: torch.Tensor | None = None, return_embeddings: bool = False):
         state = self.state_embedding(states)
         inputs = (torch.cat((actions, remaining_faces(states, actions)), dim=-1)
                   if self.uses_remaining_hand else actions)
@@ -123,7 +123,10 @@ class PolicyValueNet(nn.Module):
             normalizer = plays.logsumexp(1, keepdim=True)
             has_play = (~passed if mask is None else mask & ~passed).any(1, keepdim=True)
             logits = torch.where(passed, gate + normalizer.masked_fill(~has_play, 0), logits)
-        return logits, self.value_head(state).squeeze(-1)
+        value = self.value_head(state).squeeze(-1)
+        if return_embeddings:
+            return logits, value, state, action
+        return logits, value
 
 
 class NetEvaluator:
