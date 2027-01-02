@@ -19,12 +19,12 @@ def inputs():
     return files
 
 
-def bundle(name, files):
+def bundle(name, files, manifest="B24-SHA256.txt"):
     dest = ROOT / DATA / name
     with ZipFile(dest.with_suffix(".tmp"), "w", ZIP_DEFLATED) as archive:
         for path in files:
             archive.write(ROOT / path, path.as_posix())
-        archive.writestr("B24-SHA256.txt", "".join(
+        archive.writestr(manifest, "".join(
             f"{sha256((ROOT / path).read_bytes()).hexdigest()}  {path.as_posix()}\n" for path in files))
     with ZipFile(dest.with_suffix(".tmp")) as archive:
         if archive.testzip() is not None:
@@ -33,12 +33,16 @@ def bundle(name, files):
     print(dest, dest.stat().st_size, "bytes")
 
 
-if __name__ == "__main__":
-    data = inputs()
-    bundle("b24-inputs.zip", data)
+def portable_code():
     code = [Path("scripts") / name for name in ("run_b24_large.cmd", "setup_b24.cmd")]
     code += [Path("docs/b24-long-run.md"), Path("pyproject.toml")]
     for package in ("src/guai_zero", "benchmarks"):
         code.extend(sorted(p.relative_to(ROOT) for p in (ROOT / package).rglob("*.py")
                            if not p.name.startswith("._")))
-    bundle("b24-portable.zip", data + code)
+    return code
+
+
+if __name__ == "__main__":
+    data = inputs()
+    bundle("b24-inputs.zip", data)
+    bundle("b24-portable.zip", data + portable_code())

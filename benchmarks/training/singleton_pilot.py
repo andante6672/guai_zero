@@ -91,29 +91,35 @@ class SingletonPolicy:
         return scores.softmax(-1).numpy(), float(value.item())
 
     @torch.no_grad()
-    def scores(self, obs, moves, *, return_embeddings=False):
+    def scores(self, obs, moves, *, return_embeddings=False, return_inputs=False):
         if obs.player != obs.curr_player:
             raise ValueError("Expected the acting player's observation")
-        adjust = self.weight and not obs.finish_order and context(obs) == "opponent"
-        rank_adjust = (self.rank_sum or self.split_cost) and context(obs) != "teammate"
         states = torch.from_numpy(observation_features(obs)[None])
         actions = torch.from_numpy(action_features(moves)[None])
         logits, value, *features = self.base.model(states, actions, residual=self.residual,
                                                   return_embeddings=return_embeddings)
-        scores = logits[0]
+        scores, splits = self.adjust_scores(obs, moves, logits[0], return_embeddings)
+        if return_embeddings:
+            state, action = features
+            return scores, value, state[0], action[0], splits
+        if return_inputs:
+            return scores, value, states[0], actions[0]
+        return scores, value
+
+    def adjust_scores(self, obs, moves, scores, need_splits=False):
+        adjust = self.weight and not obs.finish_order and context(obs) == "opponent"
+        rank_adjust = (self.rank_sum or self.split_cost) and context(obs) != "teammate"
+        splits = None
         if adjust:
-            change = logits.new_tensor([singleton_delta(obs.hand, m) for m in moves])
+            change = scores.new_tensor([singleton_delta(obs.hand, m) for m in moves])
             scores = singleton_logits(scores, change, moves, self.weight)
-        if return_embeddings or (rank_adjust and self.split_cost):
+        if need_splits or (rank_adjust and self.split_cost):
             splits = scores.new_tensor([split_count(obs.hand, m) for m in moves])
         if rank_adjust:
             scores = scores + self.rank_sum * scores.new_tensor([rank_sum(m) for m in moves])
             if self.split_cost:
                 scores = scores - self.split_cost * splits
-        if return_embeddings:
-            state, action = features
-            return scores, value, state[0], action[0], splits
-        return scores, value
+        return scores, splits
 
 
 def restore_updates(weight, optimizer, updates, pass_weight=None):

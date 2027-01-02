@@ -1,4 +1,5 @@
 """Enumerate exact legal actions from the sparse rank and suit-window scaffold."""
+from functools import lru_cache
 from itertools import combinations, product
 
 from .action import Action, BaseActionCatalog, PASS
@@ -38,9 +39,17 @@ def _patch(card_ids: bytes) -> bytes:
     return bytes(packed)
 
 
+@lru_cache(maxsize=65536)
+def _default_action(physical: bytes):
+    """Cache only immutable, hand-independent classifications, never legality or order."""
+    patch = _patch(physical)
+    summary = DEFAULT_RULES.classify(patch)
+    return Action(*summary, patch) if summary is not None else None
+
+
 def get_legal_actions(
     hand: HandVector, target: ComboType | None = None, target_level: int = -1,
-    rules: DGLZRule = DEFAULT_RULES,
+    rules: DGLZRule = DEFAULT_RULES, *, cache_actions: bool = False,
 ) -> list[Action]:
     sizes = (1, 2, 3, 5) if target is None else (COMBO_SIZE[target],)
     if 5 in sizes:
@@ -66,6 +75,11 @@ def get_legal_actions(
         if physical in seen:
             return
         seen.add(physical)
+        if cache_actions and rules is DEFAULT_RULES:
+            move = _default_action(physical)
+            if move is not None and rules.beats(move.combo_type, move.key_rank_level, target, target_level):
+                actions.append(move)
+            return
         patch = _patch(physical)
         summary = rules.classify(patch)
         if summary is not None and rules.beats(*summary, target, target_level):

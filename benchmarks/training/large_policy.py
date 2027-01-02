@@ -107,14 +107,32 @@ def initialize(shared, assignments):
         players[seed] = (Player(p.parent, shared), p, enemies)
 
 
+def sample(z, base, rng):
+    logp = (z / TEMPERATURE).log_softmax(0)
+    probs = logp.exp().numpy().astype(np.float64)
+    probs /= probs.sum()
+    chosen = rng.choice(len(z), p=probs)
+    return (len(z), chosen, logp[chosen].item(), chosen != probs.argmax(),
+            z.argmax().item() != base.argmax().item(), -probs.dot(logp.numpy()) / np.log(len(z)))
+
+
+def finish(env, team, states, actions, bases, steps):
+    reward = env.cur_state.value(team)
+    scores = env.cur_state.scores
+    if reward * 8 != scores[team] - scores[1-team]:
+        raise ValueError("Terminal reward mismatch")
+    trace = (np.stack(states), np.concatenate(actions), np.concatenate(bases), np.array(steps)) if steps else None
+    return reward, trace
+
+
 @torch.inference_mode()
-def play(job):
+def play(job, engine=ArenaEngine):
     seed, deal, team, opponent = job
     actor, _, enemies = players[seed]
     rng = np.random.default_rng([seed, deal, team])
     states, actions, bases, steps = [], [], [], []
     env = GamePlay()
-    env.engine = ArenaEngine()
+    env.engine = engine()
 
     def select(obs, moves):
         if len(moves) == 1:
@@ -122,24 +140,15 @@ def play(job):
         if obs.player % 2 != team:
             return enemies[opponent](obs, moves)
         z, _, x, a, base = actor.scores(obs, moves)
-        logp = (z / TEMPERATURE).log_softmax(0)
-        probs = logp.exp().numpy().astype(np.float64)
-        probs /= probs.sum()
-        chosen = rng.choice(len(moves), p=probs)
         states.append(x.numpy())
         actions.append(a.numpy())
         bases.append(base.numpy())
-        steps.append((len(moves), chosen, logp[chosen].item(), chosen != probs.argmax(),
-                      z.argmax().item() != base.argmax().item(), -probs.dot(logp.numpy()) / np.log(len(moves))))
-        return moves[chosen]
+        steps.append(sample(z, base, rng))
+        return moves[steps[-1][1]]
 
-    scores = env.run_episode(select, deal, deal % 6)
+    env.run_episode(select, deal, deal % 6)
     env.engine.moves.cache_clear()
-    reward = env.cur_state.value(team)
-    if reward * 8 != scores[team] - scores[1-team]:
-        raise ValueError("Terminal reward mismatch")
-    trace = (np.stack(states), np.concatenate(actions), np.concatenate(bases), np.array(steps)) if steps else None
-    return reward, trace
+    return finish(env, team, states, actions, bases, steps)
 
 
 def chosen_logp(logits, owner, picked):
@@ -233,7 +242,7 @@ def unattended(out):
                 awake(0x80000000)
 
 
-def run(args, out):
+def run(args, out, backend=None):
     masks, hardware = topology(args.workers, args.affinity)
     use_cuda = torch.cuda.is_available() if args.device == "auto" else args.device == "cuda"
     device = torch.device("cuda" if use_cuda else "cpu")
@@ -251,6 +260,8 @@ def run(args, out):
         nets[seed] = Residual(args.width).to(device)
         optimizers[seed] = torch.optim.Adam(nets[seed].parameters(), lr=LR)
     shared = Residual(args.width).share_memory()
+    if backend:
+        hardware["rollout"] = backend.settings
     config = dict(version=1, width=args.width, parameters=sum(p.numel() for p in shared.parameters()),
                   temperature=TEMPERATURE, lr=LR, batch=batch, sources=sources, seeds=SEEDS,
                   smoke=args.smoke, train_start=TRAIN_START, extra_start=EXTRA_START)
@@ -283,8 +294,11 @@ def run(args, out):
     assignments = ctx.Queue()
     for mask in masks:
         assignments.put(mask)
-    with ProcessPoolExecutor(len(masks), mp_context=ctx, initializer=initialize,
-                             initargs=(shared, assignments)) as pool:
+    initializer, initargs = initialize, (shared, assignments)
+    if backend:
+        initializer, initargs = backend.prepare(ctx, masks, shared, assignments, device, batch)
+    with ProcessPoolExecutor(len(masks), mp_context=ctx, initializer=initializer,
+                             initargs=initargs) as pool:
         while True:
             # Commit progress before evaluating. Interrupted panels restart from that snapshot.
             name = f"dev-{offset}"
@@ -298,12 +312,15 @@ def run(args, out):
                 break
             row = {}
             start = perf_counter()
-            for seed in SEEDS:
-                # Workers only read shared weights until every trajectory is returned.
-                shared.load_state_dict(nets[seed].state_dict())
-                jobs = list(deals(seed, offset, batch))
-                games = list(pool.map(play, jobs))
-                row[seed] = update(nets[seed], optimizers[seed], jobs, games, device)
+            if backend:
+                row = backend.pair(pool, nets, optimizers, offset)
+            else:
+                for seed in SEEDS:
+                    # Workers only read shared weights until every trajectory is returned.
+                    shared.load_state_dict(nets[seed].state_dict())
+                    jobs = list(deals(seed, offset, batch))
+                    games = list(pool.map(play, jobs))
+                    row[seed] = update(nets[seed], optimizers[seed], jobs, games, device)
             elapsed += perf_counter() - start
             offset += batch
             log.append(dict(games=offset, seconds=elapsed, metrics=row))
@@ -318,6 +335,8 @@ def run(args, out):
                                   dev.DEV_START if args.smoke else FINAL_START, 2 if args.smoke else 192, False)
             persist()
     assignments.close()
+    if backend:
+        backend.close()
     report = dict(config=config, hardware=hardware, games_per_seed=offset, training_seconds=elapsed,
                   updates_per_seed=len(log), panels=panels)
     write_json(out / "summary.json", report)
